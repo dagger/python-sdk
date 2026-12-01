@@ -1,6 +1,7 @@
 # The workspace the e2e checks run in: this checkout as its python SDK, and
 # the e2e checks of it. The e2e playground puts this file in place of the
-# workspace's dagger.toml.
+# workspace's dagger.toml. The checks cover this checkout's sdk/, so modules
+# generate the libraries from it.
 
 [modules.e2e]
 source = ".dagger/modules/e2e"
@@ -8,6 +9,7 @@ source = ".dagger/modules/e2e"
 [modules.python-sdk]
 source = "."
 check.skip = ["*"]
+settings.generateLibraries = true
 
 [sdks.python]
 module = "python-sdk"

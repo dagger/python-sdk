@@ -53,6 +53,6 @@ type Libraries {
   A scope in an empty workspace, whose helpers read nothing from it.
   """
   let scope: Scope! {
-    Scope(path: ".", ws: directory.asWorkspace, clients: [], isModule: false, engineVersion: "", migrating: false, targetVersion: "")
+    Scope(path: ".", ws: directory.asWorkspace, clients: [], isModule: false, engineVersion: "", migrating: false, targetVersion: "", generateLibraries: true)
   }
 }

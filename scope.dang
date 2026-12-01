@@ -1,13 +1,15 @@
 """
 One SDK scope: a directory whose pyproject.toml is a uv workspace root, with
-the SDK files and the generated clients as its members. A module is a scope;
-so is a plain project. Both get the same tree:
+the generated clients as its members. A module is a scope; so is a plain
+project. Both get the same tree:
 
   pyproject.toml    the scope file, edited in place
   src/              the user's code, never written here
-  sdk/              the SDK files, no generated code
-  clients/core/     the core bindings
   clients/<name>/   one member per declared client
+  sdk/              the SDK files, no generated code, or the global client
+                    alone beside published libraries
+  clients/core/     the core bindings, unless the scope depends on published
+                    libraries
 """
 type Scope {
   """
@@ -45,16 +47,23 @@ type Scope {
   let migrating: Boolean!
 
   """
-  The engine release the scope's code is generated for, which the vendored
-  library announces to the session it starts.
+  The engine release the scope's code is generated for, which the library
+  announces to the session it starts.
   """
   let targetVersion: String!
 
   """
-  The workspace with the scope generated: sdk/, clients/core and one member
-  per client written whole, each with a ruff.toml that keeps ruff out of it,
-  a client that is no longer declared deleted, and the SDK-owned entries of
-  the scope file set. Everything else is left as it is.
+  Whether the libraries are generated into the scope even when its release
+  publishes them.
+  """
+  let generateLibraries: Boolean!
+
+  """
+  The workspace with the scope generated: one member per client written
+  whole, with a ruff.toml that keeps ruff out of it, a client that is no
+  longer declared deleted, and the SDK-owned entries of the scope file set.
+  sdk/ and clients/core are members too when the libraries are generated, and
+  deleted when they are published. Everything else is left as it is.
   """
   pub generated: Workspace! {
     let existing = ws.directory(root, gitignore: true)
@@ -71,8 +80,18 @@ type Scope {
     } else {
       withoutStale
     }
-    let withSdk = replaced(cleared, sdkDirName, sdkMember(members))
-    let withCore = replaced(withSdk, clientsDirName + "/" + coreDirName, coreMember)
+    let withCore = if (published) {
+      checkFloor
+      checkPublished(members)
+      # An empty clients/ is left on the host unless it goes with core.
+      let coreOnly = members.length == 0 and existing.exists(clientsDirName + "/" + coreDirName) and
+        ws.directory(memberPath(clientsDirName)).entries.join(" ") == coreDirName + "/"
+      let withoutCore = without(cleared, existing, if (coreOnly) { clientsDirName } else { clientsDirName + "/" + coreDirName })
+      without(withoutCore, existing, sdkDirName)
+    } else {
+      let withSdk = replaced(cleared, sdkDirName, sdkMember(members))
+      replaced(withSdk, clientsDirName + "/" + coreDirName, coreMember)
+    }
     let withClients = members.reduce(withCore) { target, member =>
       replaced(target, clientsDirName + "/" + member.dir, clientMember(member))
     }
@@ -90,7 +109,7 @@ type Scope {
   """
   let checkRuntimeReads(file: File!, members: [ClientMember!]!): Void {
     if (isModule) {
-      # Members are never empty, so a leading newline marks the refusal.
+      # No member starts with a newline, so a leading one marks the refusal.
       let read = pythonSdkRuntime.scopeMembers(file).join("\n") rescue {
         err: Error => "\n" + err.message
       }
@@ -191,12 +210,14 @@ type Scope {
   Whether this generation upgrades a module from the layout before. The
   vendored bindings go with sdk/ and generated ones in src/ are deleted, but
   a hand-written dagger_gen.py stays, so it counts only until the scope has
-  its core: a flag turned off afterwards stays off.
+  its core, as a member or as a dependency: a flag turned off afterwards stays
+  off.
   """
   let upgrading: Boolean! {
     let existing = ws.directory(root, gitignore: true)
     hasLegacySdk(existing) or
-      (existing.exists(legacyUserBindingsPath) and generatedKind(existing, clientsDirName + "/" + coreDirName) != "core")
+      (existing.exists(legacyUserBindingsPath) and generatedKind(existing, clientsDirName + "/" + coreDirName) != "core" and
+        (existing.exists(scopeFileName) and existing.file(scopeFileName).contents.contains(coreDistribution)) == false)
   }
 
   let root: String! {
@@ -214,12 +235,15 @@ type Scope {
   untouched.
   """
   let replaced(target: Workspace!, rel: String!, files: Directory!): Workspace! {
-    let abs = memberPath(rel)
-    let cleared = if (ws.directory(root, gitignore: true).exists(rel)) { target.withoutDirectory(abs) } else { target }
-    cleared.withDirectory(abs, files.withNewFile("ruff.toml", generatedRuffConfig))
+    without(target, ws.directory(root, gitignore: true), rel)
+      .withDirectory(memberPath(rel), files.withNewFile("ruff.toml", generatedRuffConfig))
   }
 
-  let generatedRuffConfig: String! = "# Rewritten on every generation: do not edit.\nextend-exclude = [\"*\"]\n"
+  let without(target: Workspace!, existing: Directory!, rel: String!): Workspace! {
+    if (existing.exists(rel)) { target.withoutDirectory(memberPath(rel)) } else { target }
+  }
+
+  pub generatedRuffConfig: String! = "# Rewritten on every generation: do not edit.\nextend-exclude = [\"*\"]\n"
 
   """
   A directory where a member goes, that is not a member, is the user's: the
@@ -230,7 +254,12 @@ type Scope {
   let checkMembers(existing: Directory!, members: [ClientMember!]!): Void {
     let sdkIsUsers = existing.exists(sdkDirName) and
       generatedKind(existing, sdkDirName) != "runtime" and
-      hasLegacySdk(existing) == false
+      hasLegacySdk(existing) == false and
+      holdsEntrypointOnly == false
+    if (sdkIsUsers and holdsEntrypoint and sdkStrays.length > 0) {
+      raise sdkDirName + "/ in " + path + " holds files dagger generate does not write beside its entrypoint: " + sdkStrays.join(", ") +
+        ". Generation replaces " + sdkDirName + "/ whole, so move them out of it, then run dagger generate again"
+    }
     if (sdkIsUsers) {
       raise sdkDirName + "/ exists in " + path + " and was not written by dagger generate: " +
         "it has neither [tool.dagger] generated = \"runtime\" in " + sdkDirName + "/" + scopeFileName +
@@ -240,6 +269,40 @@ type Scope {
     checkMember(existing, coreDirName, "core")
     members.each { member => checkMember(existing, member.dir, "client") }
     null
+  }
+
+  """
+  With published libraries, sdk/ holds a module's entrypoint and no marker:
+  the generated one, or the dang.toml it leaves behind. Read without
+  .gitignore: whatever else is there, deleting sdk/ would take it.
+  """
+  let holdsEntrypointOnly: Boolean! {
+    sdkStrays.length == 0 and (sdkFiles.length == 0 or holdsEntrypoint)
+  }
+
+  let holdsEntrypoint: Boolean! {
+    let sdk = ws.directory(memberPath(sdkDirName))
+    let main = "entrypoint/main.dang"
+    let written = sdkFiles.filter { path => sdkStrays.filter { stray => stray == path }.length == 0 }
+    isModule and
+      ((sdk.exists(main) and sdk.file(main).contents.hasPrefix(generatedHeader)) or written.join(" ") == "entrypoint/dang.toml")
+  }
+
+  """
+  The files of sdk/ but caches the host writes, which nothing reads.
+  """
+  let sdkFiles: [String!]! {
+    ws.directory(memberPath(sdkDirName)).glob("**").filter { path =>
+      let segments = path.split("/")
+      path.hasSuffix("/") == false and segments.filter { segment => segment == "__pycache__" }.length == 0 and
+        segments.takeLast(1).join("") != ".DS_Store"
+    }
+  }
+
+  let sdkStrays: [String!]! {
+    let written = ["main.dang", "types.dang", "build.dang", "workspace_reader.py", "dang.toml", "ruff.toml"]
+      .map { file => "entrypoint/" + file }
+    sdkFiles.filter { path => written.filter { file => file == path }.length == 0 }
   }
 
   let checkMember(existing: Directory!, dir: String!, kind: String!): Void {
@@ -310,12 +373,25 @@ type Scope {
         .withMountedFile("/usr/local/bin/uv", container.from(buildUvImage).rootfs.file("uv"))
         .withDirectory("/scope", tree)
         .withWorkdir(at)
-        .withExec(["uv", "lock"])
+        .withEnvVariable("UV_PYTHON_INSTALL_DIR", "/root/.cache/uv/python")
+        .withExec(["uv", "lock"] + (if (locksAtFloor(target.file(memberPath(scopeFileName)))) { ["--python", "3.11"] } else { [] :: [String!]! }))
         .file(at + "/" + lockFileName)
       target.withFile(memberPath(lockFileName), lockFile)
     } else {
       target
     }
+  }
+
+  """
+  Whether the lock takes dagger-io's floor from the Python it is made with:
+  a scope with no [project] and no member of its own declares none, where the
+  generated library gave it one.
+  """
+  let locksAtFloor(file: File!): Boolean! {
+    let config = json.withContents((JSON.encode(TOML.decode(file.contents)) :: Dagger.JSON!))
+    let members = PyprojectHelper().tool.withFile(toolPath, file).withExec(["pyproject", "get-members", toolPath]).stdout.split("\n")
+    published and config.fields.contains("project") == false and
+      members.filter { member => member != "" and member.hasPrefix(clientsDirName + "/") == false }.length == 0
   }
 
   let buildUvImage: String! {
@@ -553,11 +629,83 @@ type Scope {
   }
 
   """
+  Whether the scope depends on the libraries its release publishes rather than
+  on generated ones. The temporary global client, `dagger_global`, goes in
+  the generated library, so a scope with it generates both.
+  """
+  pub published: Boolean! {
+    generateLibraries == false and globalClient == false and Releases().publishesLibraries(view)
+  }
+
+  """
+  A requirement on one of the libraries. Every project that names one pins
+  both: uv takes a pre-release only where a project of the workspace asks for
+  it, so a pin that core alone carries does not resolve.
+  """
+  let pin(distribution: String!): String! {
+    if (published) {
+      distribution + "==" + Releases().canonical(view).trimPrefix("v")
+    } else {
+      distribution
+    }
+  }
+
+  """
+  The libraries the scope pins, as PyPI serves them. Not expect: ANY: a cached
+  failure would outlive the publication that fixes it.
+  """
+  let publishedLibraries: Directory! {
+    codegenBase
+      .withExec(["uv", "pip", "install", "--no-deps", "--target", "/published", pin(sdkDistribution), pin(coreDistribution)])
+      .directory("/published")
+      .sync rescue {
+        err: Error => raise path + " needs " + pin(sdkDistribution) + " and " + pin(coreDistribution) +
+          ", which cannot be installed from PyPI: " + err.message + ". To generate the libraries instead, " + generateRemedy
+      }
+  }
+
+  let generateRemedy: String! {
+    "add settings.generateLibraries = true under [sdks.python.scopes.\"" + path + "\"] in dagger.toml"
+  }
+
+  """
+  Refuse a Python floor the published dagger-io does not run on, before
+  anything is written.
+  """
+  let checkFloor: Void {
+    let refusal = PyprojectHelper().floorRefusal(ws.directory(root, include: ["**/" + scopeFileName, lockFileName, ".python-version"], exclude: ["**/.venv", "**/node_modules"]), isModule)
+    if (refusal != "") {
+      raise "the scope at " + path + ": " + refusal + ". To generate the libraries instead, " + generateRemedy
+    }
+    null
+  }
+
+  """
+  Refuse libraries PyPI does not serve, and clients generated from this
+  engine's core when the published core was generated from another.
+  """
+  let checkPublished(members: [ClientMember!]!): Void {
+    let want = coreDigest
+    if (members.length > 0) {
+      let served = digestOf(coreSource)
+      if (served != want) {
+        raise "engine " + version + " serves another core (" + served + ") to " + path + " than " + pin(coreDistribution) +
+          " holds (" + want + "). Generate with engine " + Releases().canonical(view) + ", or " + generateRemedy
+      }
+    }
+    null
+  }
+
+  """
   The digest a client must be generated against, read from core itself so
   the two can never disagree.
   """
   let coreDigest: String! {
-    let m = coreSource.file("dagger_clients/" + coreDirName + "/__init__.py").contents
+    digestOf(if (published) { publishedLibraries } else { coreSource })
+  }
+
+  let digestOf(source: Directory!): String! {
+    let m = source.file("dagger_clients/" + coreDirName + "/__init__.py").contents
       .match("(?m)^CORE_DIGEST = \"([^\"]*)\"")
     if (m == null) {
       raise "the generated core carries no CORE_DIGEST"
@@ -568,7 +716,7 @@ type Scope {
 
   let clientMember(member: ClientMember!): Directory! {
     directory
-      .withNewFile(scopeFileName, memberPyproject(member.distribution, member.package, [sdkDistribution, coreDistribution], "client"))
+      .withNewFile(scopeFileName, memberPyproject(member.distribution, member.package, [pin(sdkDistribution), pin(coreDistribution)], "client"))
       .withDirectory("src", clientSource(member))
   }
 
@@ -684,13 +832,22 @@ type Scope {
     } else {
       directory.withNewFile(scopeFileName, "").file(scopeFileName)
     }
-    let base = [
-      "--member", sdkDirName,
-      "--member", clientsDirName + "/" + coreDirName,
-      "--source", sdkDistribution,
-      "--source", coreDistribution,
-      "--dependency", coreDistribution,
-    ]
+    let base = if (published == false) {
+      [
+        "--member", sdkDirName,
+        "--member", clientsDirName + "/" + coreDirName,
+        "--source", sdkDistribution,
+        "--source", coreDistribution,
+        "--dependency", coreDistribution,
+      ]
+    } else {
+      [
+        "--stale-member", sdkDirName,
+        "--stale-member", clientsDirName + "/" + coreDirName,
+        "--dependency", pin(sdkDistribution),
+        "--dependency", pin(coreDistribution),
+      ]
+    }
     let perClient = members.reduce([] :: [String!]!) { flags, member =>
       flags + [
         "--member", clientsDirName + "/" + member.dir,
@@ -871,6 +1028,13 @@ type PyprojectHelper {
   """
   pub pythonRefusal(module: Directory!): String! {
     tool.withDirectory("/module", module).withExec(["pyproject", "python-refusal", "/module"]).stdout
+  }
+
+  """
+  Why a scope's Python floor rules out the published dagger-io, or empty.
+  """
+  pub floorRefusal(scope: Directory!, module: Boolean!): String! {
+    tool.withDirectory("/scope", scope).withExec(["pyproject", "floor-refusal", "/scope"] + (if (module) { ["module"] } else { [] :: [String!]! })).stdout
   }
 
   let path: String! = "/work/pyproject.toml"
