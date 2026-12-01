@@ -42,7 +42,7 @@ dependencies = [
 [project.urls]
 "Homepage" = "https://dagger.io"
 "Documentation" = "https://docs.dagger.io/sdk/python"
-"Repository" = "https://github.com/dagger/dagger/tree/main/sdk/python"
+"Repository" = "https://github.com/dagger/python-sdk/tree/main/sdk"
 "Tracker" = "https://github.com/dagger/dagger/issues"
 "Release Notes" = "https://github.com/dagger/dagger/releases?q=tag%3Asdk%2Fpython%2Fv0"
 "Community" = "https://discord.gg/ufnyBtc8uY"

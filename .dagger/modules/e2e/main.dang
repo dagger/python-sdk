@@ -2222,7 +2222,11 @@ type E2e {
     let dist = pythonSdk.libraries.dist(version, coreSchema(ws))
     let names = dist.entries.join(" ")
     assert(names == core + " dagger_clients_core-" + normalized + ".tar.gz " + io + " dagger_io-" + normalized + ".tar.gz", "dist/ does not hold the two wheels and two sdists: " + names)
-    assertContains(wheelFile(dist, core, "dagger_clients_core-" + normalized + ".dist-info/METADATA"), "Requires-Dist: dagger-io==" + normalized + "\n", "the core client does not pin dagger-io")
+    let coreInfo = "dagger_clients_core-" + normalized + ".dist-info/"
+    let metadata = wheelFile(dist, core, coreInfo + "METADATA")
+    assertContains(metadata, "Requires-Dist: dagger-io==" + normalized + "\n", "the core client does not pin dagger-io")
+    assertContainsAll(metadata, ["\nSummary: ", "\nLicense-Expression: Apache-2.0\n", "\nLicense-File: LICENSE\n", "\n# dagger-clients-core\n"])
+    assert(wheelFile(dist, core, coreInfo + "licenses/LICENSE") == ws.file("/sdk/LICENSE").contents, "the core client does not carry the license")
     let digest = wheelFile(dist, core, "dagger_clients/core/__init__.py").match("(?m)^CORE_DIGEST = \"([^\"]+)\"")
     assert(digest != null, "the core client carries no CORE_DIGEST")
     assertContains(wheelFile(dist, io, "dagger/_engine/_version.py"), "CLI_VERSION = \"" + version + "\"\n", "dagger-io does not announce its release")
