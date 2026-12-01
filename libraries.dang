@@ -9,8 +9,16 @@ type Libraries {
   release's core-only introspection JSON.
   """
   pub dist(version: String!, schema: File!): Directory! {
+    let member = scope.memberPyproject(scope.coreDistribution, scope.coreDirName, [scope.sdkDistribution + "==" + version], "core")
+    # Set here, not in memberPyproject: it also writes the members vendored into scopes.
+    let metadata = "description = \"The Dagger core client, generated for one Dagger release.\"\n" +
+      "readme = \"README.md\"\n" +
+      "license = \"Apache-2.0\"\n" +
+      "license-files = [\"LICENSE\"]\n"
     let core = directory
-      .withNewFile(scope.scopeFileName, scope.memberPyproject(scope.coreDistribution, scope.coreDirName, [scope.sdkDistribution + "==" + version], "core"))
+      .withNewFile(scope.scopeFileName, "[project]\n" + metadata + member.trimPrefix("[project]\n"))
+      .withFile("LICENSE", currentModule.source.file("sdk/LICENSE"))
+      .withFile("README.md", currentModule.source.file("helpers/core-dist/README.md"))
       .withDirectory("src", scope.coreFrom(schema))
     let built = [scope.sdkLibrary("v" + version), core].reduce(scope.codegenBase) { ctr, project =>
       ctr
