@@ -610,3 +610,32 @@ mine = { path = "../mine" }
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
 	}
 }
+
+func TestEditScopeKeepsCommentsOfADroppedSourceTable(t *testing.T) {
+	src := scopeTemplate + `
+[tool.uv.sources.dagger-clients-old]
+# generated for the old client
+workspace = true
+
+# Keep in sync with CI
+# do not remove
+
+[tool.ruff]
+line-length = 100
+`
+	edit := coreOnly()
+	edit.Stale = []string{"clients/old"}
+	got := mustEdit(t, src, edit)
+	want := scopeTemplate + `
+# generated for the old client
+
+# Keep in sync with CI
+# do not remove
+
+[tool.ruff]
+line-length = 100
+`
+	if got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}

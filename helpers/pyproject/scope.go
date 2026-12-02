@@ -824,7 +824,15 @@ func (d *document) editOneSourceTable(want []string) bool {
 			continue
 		}
 		if !contains(want, name, normalizeDistribution) {
-			d.text = d.text[:sec.headerStart] + d.text[sec.bodyEnd:]
+			// The comments stay: those at its end belong to the next table.
+			kept := ""
+			for _, l := range d.lines(&sec) {
+				text := d.text[l.start:l.end]
+				if isComment(text) || kept != "" && isBlank(text) {
+					kept += text + "\n"
+				}
+			}
+			d.text = d.text[:sec.headerStart] + kept + d.text[sec.bodyEnd:]
 			return true
 		}
 		body := d.text[sec.bodyStart:sec.bodyEnd]
