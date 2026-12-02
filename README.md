@@ -3,7 +3,7 @@
 > [!NOTE]
 >
 > By default, this version of `dagger.io/sdk/python` targets Dagger engine
-> `v1.0.0-beta.30`. See
+> `v1.0.0-beta.31`. See
 > [The engine release a module targets](#the-engine-release-a-module-targets).
 
 A Dagger module for managing Dagger modules that use the Python SDK.
@@ -27,10 +27,12 @@ It uses the engine's native `Workspace` and `ModuleSource` APIs. It uses
 | `runtime/` | the container build both entrypoints share, and a module runtime for a manifest that names it |
 
 Code generation happens at `dagger generate`, which calls `generateScope` for
-every recorded scope. It runs the code generator in `sdk/` and vendors the
-result into the module. The runtime never generates: it builds a module from its
-**committed** generated files, so there is no codegen step in a cold
-`dagger call`, and a module that has not been generated fails with an
+every recorded scope. It runs the code generator from this repository's `sdk/`
+for the module's clients, and the module depends on the `dagger-io` and
+`dagger-clients-core` published for its release (see [Published
+libraries](#published-libraries)). The runtime never generates: it builds a
+module from its **committed** generated files, so there is no codegen step in a
+cold `dagger call`, and a module that has not been generated fails with an
 actionable error rather than being silently regenerated.
 
 When a managed pre-1.0 `dagger.json` scope is generated, the SDK writes
@@ -78,8 +80,7 @@ Generating a module that has a manifest already keeps the kind it names:
 - `[runtime] source = "python"`, the runtime built into the engine, which this
   SDK wrote before, is replaced by a generated entrypoint, and `engineVersion`
   and `[[dependencies]]` go with it. A module that cannot run on an entrypoint
-  moves to the runtime this SDK publishes instead, on the version the generator
-  reads core in.
+  moves to the runtime this SDK publishes instead, on the targeted release.
 - A `[runtime]` of the user's own is kept as written, with no entrypoint added:
   the engine follows an entrypoint over a runtime, so adding one would take the
   runtime out of the picture. `runtime/` is such a runtime, named by module ref
@@ -108,7 +109,7 @@ resolves to the runtime built into the engine (`dagger/dagger`'s
 
 ## The engine release a module targets
 
-Each release of this SDK targets one engine release, `v1.0.0-beta.30` today.
+Each release of this SDK targets one engine release, `v1.0.0-beta.31` today.
 That release, or the one the setting below pins, is what the SDK generates
 for and announces:
 
@@ -116,17 +117,17 @@ for and announces:
   `DAGGER_CLIENT_VERSION` on the exec that starts the module's process, next
   to `DAGGER_MODULE_CALL_DIGEST`. From `v1.0.0-beta.22`, the engine serves that
   release's view to the process.
-- Outside a module, the library vendored into `sdk/` passes
-  `--version <release>` to the `dagger session` it starts, so the engine
-  serves that release's view to the program, and provisions that release's
-  CLI when none is on the system. A program attached to an existing session,
-  through `DAGGER_SESSION_PORT`, announces nothing: it gets the session's
-  version.
-- `clients/core`, the global client and the dependency clients are read from
-  the running engine in that release's view. An engine older than the release
-  serves its own view instead, and is not refused: the first call to a function
-  it lacks fails. A module that keeps a runtime of its own uses the version its
-  manifest declares.
+- Outside a module, the library passes `--version <release>` to the
+  `dagger session` it starts, so the engine serves that release's view to the
+  program, and provisions that release's CLI when none is on the system. A
+  program attached to an existing session, through `DAGGER_SESSION_PORT`,
+  announces nothing: it gets the session's version.
+- The global client, the dependency clients and a generated `clients/core` are
+  read from the running engine in that release's view. An engine older than the
+  release serves its own view instead: when its core differs from the published
+  one, generation refuses a client (see "Published libraries"), and otherwise
+  the first call to a function it lacks fails. A module that keeps a runtime of
+  its own uses the version its manifest declares.
 - Generation also writes it to `sdk/entrypoint/dang.toml`, beside the generated
   entrypoint; see "The Dagger version of a generated entrypoint".
 
@@ -137,11 +138,56 @@ release, from `v1.0.0-beta.26` to the targeted release;
 value stops generation before it writes anything, with a message that names
 the module and says why.
 
-Once the `dagger-clients-core` library is published for each release, core
-will come from it for the targeted or pinned release: `dagger generate` will
-write the same core whatever engine runs it, and an SDK update will change the
-targeted release and the core. Dependency clients still come from loading the
-modules they name.
+## Published libraries
+
+From `v1.0.0-beta.31` on, a scope depends on the `dagger-io` and
+`dagger-clients-core` that PyPI serves for the release it targets, pinned in
+its `pyproject.toml` and in each client's, or in `[dependency-groups]` `dev`
+when the file has no `[project]` table:
+
+```toml
+dependencies = ["dagger-io==1.0.0-beta.31", "dagger-clients-core==1.0.0-beta.31"]
+```
+
+The code this SDK generates, the clients and the entrypoint, is only
+guaranteed with the libraries of the release this SDK targets. A module on a
+runtime whose `engineVersion` names an earlier release keeps that release's
+libraries, by design; a later one is refused.
+
+The libraries are generated into the scope as before instead:
+
+- when it targets an earlier release, by its `targetVersion` or by the
+  `engineVersion` of a runtime its manifest names.
+- when it has the temporary global client, `global-client = true`.
+- when the setting `generateLibraries` is true, under
+  `[sdks.python.scopes."<module path>".settings]` in `dagger.toml`, or for every
+  scope under `[modules.python-sdk.settings]`. The library and core then come
+  from this SDK and the running engine, and changing the setting converts the
+  scope at its next `dagger generate`.
+
+Generation stops, and gives the line that sets `generateLibraries`, when PyPI
+does not serve the libraries of the release, when the engine serves another
+core than the published one to a scope with a client, and, before it writes
+anything, when the scope's Python floor rules out the published `dagger-io`.
+
+### Moving an existing scope
+
+At its next `dagger generate`, a scope that moves to the published libraries:
+
+- loses the library in its `sdk/` and its `clients/core/`, and keeps
+  `sdk/entrypoint/` and `clients/<name>/`.
+- gets the pins in place of any version, extra or marker of `dagger-io` in its
+  `pyproject.toml`, and a `uv.lock` locked again.
+- needs a `requires-python` that rules out Python before 3.11 wherever uv locks
+  it: in a scope without a module, or with a `uv.lock`. `>=3.14` keeps the
+  Python a module builds on by default.
+- needs a `requirements.lock` compiled again: the one before names the deleted
+  directories.
+- does not resolve while uv's `exclude-newer` hides the release.
+- on the runtime this SDK publishes, needs `dagger lock update` while
+  `dagger.lock` pins `dagger.io/sdk/python/runtime@v1` to a release without
+  published libraries. A new module on that runtime declares the targeted
+  release, and stays on it until its manifest is edited.
 
 ## Migrate a module
 
@@ -169,7 +215,7 @@ Step 2 writes `dagger-module.toml` keeping the legacy shape (`engineVersion`,
 records `[sdks.python.scopes."<path>"]` in `dagger.toml` with the module's
 dependencies as its clients. Step 3 is what moves the module to this layout:
 the manifest keeps only `name` and `[entrypoint]`, the dependencies become
-generated clients, the SDK files are written into the module, and the version
+generated clients, the module depends on the SDK libraries, and the version
 the pre-1.0 config declared goes, since an entrypoint runs the module on the
 engine's own version.
 
@@ -200,7 +246,7 @@ publishes, which builds this one:
 ```toml
 # <module>/dagger-module.toml
 name = "my-module"
-engineVersion = "v1.0.0-0"
+engineVersion = "v1.0.0-beta.31"
 include = ["../shared-package"]
 
 [runtime]
@@ -237,7 +283,7 @@ dang = "2.1"
 
 [imports]
   [imports.Dagger]
-    dagger = "v1.0.0-beta.30"
+    dagger = "v1.0.0-beta.31"
 ```
 
 Generation loads an existing `sdk/entrypoint/dang.toml` through sdk-helpers,
@@ -404,7 +450,8 @@ are persisted on the scope:
 ```sh
 dagger module init python --name my-module --template empty
 dagger module init python --name my-module --legacy-runtime
-dagger module init python --name my-module --target-version v1.0.0-beta.30
+dagger module init python --name my-module --generate-libraries
+dagger module init python --name my-module --target-version v1.0.0-beta.31
 dagger module init python --name my-module \
     --python-version 3.13 \
     --use-uv=false \
@@ -413,7 +460,8 @@ dagger module init python --name my-module \
 
 `--legacy-runtime` puts the module on the runtime this SDK publishes, as "How
 a module runs" describes; without it, a new module gets an entrypoint
-generated into it.
+generated into it. `--generate-libraries` generates the SDK library and core
+into the module, as "Published libraries" describes.
 
 `--template` picks a starter template: `default` (a small working module) when
 you pass nothing, or `empty` for a bare object class. `--target-version` pins

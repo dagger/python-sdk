@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -39,6 +40,17 @@ func ownedDependency(name string) bool {
 	return strings.HasPrefix(name, "dagger-clients-")
 }
 
+// pins are the dependencies wanted at a version.
+func (e scopeEdit) pins() []string {
+	var pins []string
+	for _, d := range e.Dependencies {
+		if pinnedVersion(d) != "" {
+			pins = append(pins, d)
+		}
+	}
+	return pins
+}
+
 func normalizeMember(path string) string {
 	return strings.TrimSuffix(strings.TrimPrefix(path, "./"), "/")
 }
@@ -62,7 +74,8 @@ func dependencyName(requirement string) string {
 // after, so a layout the line editor does not understand is refused rather
 // than corrupted.
 func editScope(src []byte, edit scopeEdit) ([]byte, error) {
-	if _, err := load(src); err != nil {
+	doc, err := load(src)
+	if err != nil {
 		return nil, err
 	}
 	d := &document{text: string(src)}
@@ -71,6 +84,17 @@ func editScope(src []byte, edit scopeEdit) ([]byte, error) {
 	d.editSources(edit.Sources)
 	if d.section("project") != nil {
 		d.editArray("project", "dependencies", edit.Dependencies, ownedDependency, dependencyName, false)
+	} else if groups := strs(table(doc, "dependency-groups")["dev"]); edit.pins() != nil || contains(groups, coreName, dependencyName) {
+		// No [project] takes dependencies. uv syncs the members of such a
+		// root, and its dev group, so only the pins need a place.
+		if d.section("dependency-groups") == nil && table(doc, "dependency-groups") != nil {
+			return nil, fmt.Errorf("pyproject.toml has a layout the SDK cannot edit: dependency-groups is not a table of its own. Write it as an unquoted [dependency-groups] header%s", regenerate)
+		}
+		want := edit.pins()
+		if want == nil {
+			want = []string{coreName}
+		}
+		d.editArray("dependency-groups", "dev", want, func(string) bool { return false }, dependencyName, true)
 	}
 	if edit.GlobalClient != nil {
 		d.editGlobalClient(*edit.GlobalClient)
@@ -125,6 +149,11 @@ func checkScope(out []byte, edit scopeEdit) error {
 		if err := checkList(dependencies, edit.Dependencies, ownedDependency, dependencyName); err != nil {
 			return fail("[project] dependencies " + err.Error())
 		}
+		for _, pin := range edit.pins() {
+			if !slices.Contains(dependencies, any(pin)) {
+				return fail(fmt.Sprintf("[project] dependencies lacks %q", pin))
+			}
+		}
 	}
 	if edit.GlobalClient != nil {
 		return checkGlobalClient(doc, *edit.GlobalClient)
@@ -162,12 +191,7 @@ func editGlobalClient(src []byte, on bool) ([]byte, error) {
 }
 
 func checkList(values []any, want []string, owned func(string) bool, normalize func(string) string) error {
-	var have []string
-	for _, v := range values {
-		if s, ok := v.(string); ok {
-			have = append(have, s)
-		}
-	}
+	have := strs(values)
 	for _, w := range want {
 		if !contains(have, w, normalize) {
 			return fmt.Errorf("lacks %q", w)
@@ -179,6 +203,17 @@ func checkList(values []any, want []string, owned func(string) bool, normalize f
 		}
 	}
 	return nil
+}
+
+func strs(values any) []string {
+	var have []string
+	list, _ := values.([]any)
+	for _, v := range list {
+		if s, ok := v.(string); ok {
+			have = append(have, s)
+		}
+	}
+	return have
 }
 
 func contains(values []string, want string, normalize func(string) string) bool {
@@ -478,13 +513,10 @@ func (d *document) ensureSection(name string) *section {
 	return d.section(name)
 }
 
+// deleteLine deletes the statement on a line, with all its lines.
 func (d *document) deleteLine(lineStart int) {
-	end := strings.IndexByte(d.text[lineStart:], '\n')
-	if end < 0 {
-		d.text = d.text[:lineStart]
-		return
-	}
-	d.text = d.text[:lineStart] + d.text[lineStart+end+1:]
+	text, _, _ := strings.Cut(d.text[lineStart:], "\n")
+	d.text = d.text[:lineStart] + d.text[d.statementEnd(lineStart, text):]
 }
 
 func (d *document) replace(start, end int, with string) {
@@ -524,6 +556,69 @@ func (d *document) editArray(sectionName, key string, want []string, owned func(
 	}
 }
 
+// repin rewrites, in place, the requirements whose version the SDK sets: one
+// wanted at a version takes it, whatever the user wrote, and the version goes
+// from dagger-io and core when core is wanted without one. A dagger-io at
+// another version than core's is the user's then, and stays.
+func repin(elements []arrayElement, want []string) bool {
+	corePin := ""
+	for _, e := range elements {
+		if dependencyName(e.value) == coreName {
+			corePin = pinnedVersion(e.value)
+		}
+	}
+	unpin := corePin != "" && slices.Contains(want, coreName)
+	changed := false
+	for i, e := range elements {
+		value, name := e.value, dependencyName(e.value)
+		if !e.isStr {
+			continue
+		}
+		if unpin && (name == "dagger-io" || name == coreName) && pinnedVersion(value) == corePin {
+			value = name
+		}
+		for _, w := range want {
+			if pinnedVersion(w) != "" && dependencyName(w) == name {
+				value = w
+			}
+		}
+		if value != e.value {
+			start, end := literal(e.raw)
+			elements[i].raw = e.raw[:start] + quote(value) + e.raw[end:]
+			elements[i].value = value
+			changed = true
+		}
+	}
+	return changed
+}
+
+const coreName = "dagger-clients-core"
+
+var exactPin = regexp.MustCompile(`^\s*[A-Za-z0-9._-]+\s*==\s*([^\s;,]+)\s*(?:;|$)`)
+
+// pinnedVersion is the version a requirement pins exactly, or empty.
+func pinnedVersion(requirement string) string {
+	if m := exactPin.FindStringSubmatch(requirement); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+// literal is the span of the string in a segment that holds one.
+func literal(seg string) (int, int) {
+	for i := 0; i < len(seg); i++ {
+		switch seg[i] {
+		case '#':
+			for i < len(seg) && seg[i] != '\n' {
+				i++
+			}
+		case '"', '\'':
+			return i, skipString(seg, i)
+		}
+	}
+	return 0, 0
+}
+
 // arrayElement is one element of an array with the bytes around it, so an
 // element the SDK does not own goes back exactly as it came.
 type arrayElement struct {
@@ -537,8 +632,10 @@ func editArrayText(raw string, want []string, owned func(string) bool, normalize
 	elements, tail := splitArray(inner)
 	multiline := strings.Contains(inner, "\n")
 
-	keep := make([]bool, len(elements))
+	after := inner[len(joined(elements)):]
+	repinned := repin(elements, want)
 	changed := false
+	keep := make([]bool, len(elements))
 	for i, e := range elements {
 		keep[i] = !(e.isStr && owned(normalize(e.value)) && !contains(want, e.value, normalize))
 		changed = changed || !keep[i]
@@ -557,7 +654,10 @@ func editArrayText(raw string, want []string, owned func(string) bool, normalize
 		}
 	}
 	if len(added) == 0 && !changed {
-		return raw, false
+		if !repinned {
+			return raw, false
+		}
+		return "[" + joined(elements) + after + "]", true
 	}
 
 	if multiline {
@@ -576,6 +676,14 @@ func editArrayText(raw string, want []string, owned func(string) bool, normalize
 		parts[0] = strings.TrimLeft(parts[0], " \t")
 	}
 	return "[" + strings.Join(parts, ",") + "]", true
+}
+
+func joined(elements []arrayElement) string {
+	var raws []string
+	for _, e := range elements {
+		raws = append(raws, e.raw)
+	}
+	return strings.Join(raws, ",")
 }
 
 // editMultilineArray writes an array one element a line, in its own style.
@@ -827,7 +935,15 @@ func (d *document) editOneSourceTable(want []string) bool {
 			continue
 		}
 		if !contains(want, name, normalizeDistribution) {
-			d.text = d.text[:sec.headerStart] + d.text[sec.bodyEnd:]
+			// The comments stay: those at its end belong to the next table.
+			kept := ""
+			for _, l := range d.lines(&sec) {
+				text := d.text[l.start:l.end]
+				if isComment(text) || kept != "" && isBlank(text) {
+					kept += text + "\n"
+				}
+			}
+			d.text = d.text[:sec.headerStart] + kept + d.text[sec.bodyEnd:]
 			return true
 		}
 		body := d.text[sec.bodyStart:sec.bodyEnd]

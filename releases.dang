@@ -25,6 +25,14 @@ type Releases {
   }
 
   """
+  Whether PyPI has the libraries of a release: the SDK library and the core
+  client, which Dagger releases publish from v1.0.0-beta.31 on.
+  """
+  pub publishesLibraries(v: String!): Boolean! {
+    isRelease(v) and precedes(v, "v1.0.0-beta.31") == false
+  }
+
+  """
   Whether release `a` comes before release `b`. False when either is no
   release, so a version this cannot read never fails a check.
   """

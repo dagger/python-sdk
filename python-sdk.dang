@@ -38,6 +38,12 @@ type PythonSdk {
   pub targetVersion: String! = ""
 
   """
+  Generate the SDK library and the core client into a scope from this SDK,
+  instead of depending on the ones published to PyPI for its release.
+  """
+  pub generateLibraries: Boolean! = false
+
+  """
   The distributions a Dagger release publishes.
   """
   pub libraries: Libraries! {
@@ -122,12 +128,18 @@ type PythonSdk {
 
   """
   The engine version a manifest this SDK writes for that runtime declares: the
-  version the generator reads core in, so a module's bindings and the view its
-  calls run in are one. A pre-1.0 config's version does not survive the move,
-  for the same reason.
+  targeted release, so the published core and the view its calls run in are
+  one, or the version the generator reads core in for a release before the
+  first that publishes it. A pre-1.0 config's version does not survive the
+  move, for the same reason.
   """
   let sdkEngineVersion: String! {
-    currentModule.source.directory("helpers/core-schema").asModuleSource.engineVersion
+    let target = targetVersionOf(targetVersion)
+    if (Releases().publishesLibraries(target)) {
+      target
+    } else {
+      currentModule.source.directory("helpers/core-schema").asModuleSource.engineVersion
+    }
   }
 
   """
@@ -173,7 +185,7 @@ type PythonSdk {
     # Resolve local client paths from the workspace root.
     let rooted = ws.withWorkdir(".")
     if (isModule == false) {
-      Scope(path: scope, ws: rooted, clients: clients, isModule: false, engineVersion: "", migrating: false, targetVersion: targetVersionOf(targetVersion)).generated.withWorkdir(scope)
+      Scope(path: scope, ws: rooted, clients: clients, isModule: false, engineVersion: "", migrating: false, targetVersion: targetVersionOf(targetVersion), generateLibraries: generateLibraries).generated.withWorkdir(scope)
     } else {
       let hadConfig = hasModuleConfig(ws, scope)
       let initialized = if (hadConfig) {
@@ -193,6 +205,7 @@ type PythonSdk {
         checkStaticScope(initialized, scope)
       }
       let migrating = migratingModule(initialized, scope)
+      checkEngineVersion("module \"" + name + "\"", scopeEngineVersion(initialized, scope))
       let configured = generateScopeManifest(initialized, scope, name)
       Mod(
         rootPath: scope,
@@ -201,6 +214,7 @@ type PythonSdk {
         migrating: migrating,
         engineVersion: scopeEngineVersion(initialized, scope),
         targetVersion: targetVersionOf(targetVersion),
+        generateLibraries: generateLibraries,
         clients: clients,
       ).generated.withWorkdir(scope)
     }
@@ -514,7 +528,7 @@ type PythonSdk {
   bumped with each SDK release. Core is read from the running engine in that
   release's view, and the generated entrypoint and the library announce it.
   """
-  let engineTarget: String! = "v1.0.0-beta.30"
+  let engineTarget: String! = "v1.0.0-beta.31"
 
   """
   The engine release a scope generates for: the targetVersion setting as a
@@ -546,6 +560,20 @@ type PythonSdk {
     } else {
       ""
     }
+  }
+
+  """
+  Refuse a runtime's engineVersion later than the release this SDK targets:
+  the module's libraries follow that version, and this SDK generates code for
+  none later.
+  """
+  let checkEngineVersion(subject: String!, engineVersion: String!): Void {
+    let releases = Releases()
+    if (releases.isRelease(engineVersion) and releases.precedes(engineTarget, releases.canonical(engineVersion))) {
+      raise subject + " declares engineVersion " + releases.canonical(engineVersion) + ", which is later than " + engineTarget +
+        ", the engine release this Python SDK generates for: install the SDK release built for it, or set engineVersion in its dagger-module.toml to " + engineTarget
+    }
+    null
   }
 
   let checkTarget(subject: String!, setting: String!): Void {
@@ -703,9 +731,12 @@ type PythonSdk {
     }
     # The engine applies a scope's settings over this SDK's own only when it
     # generates the scope itself, so a module generated directly reads them.
-    let recorded = ws.sdk(name: currentModule.name).scopeSetting(path: "/" + modPath, key: "targetVersion")
+    let settings = ws.sdk(name: currentModule.name)
+    let recorded = settings.scopeSetting(path: "/" + modPath, key: "targetVersion")
     let setting = if (recorded == null) { targetVersion } else { recorded.asString rescue { err: Error => (recorded.contents :: String!) } }
     checkTarget(moduleSubject(ws, modPath), setting)
+    checkEngineVersion(moduleSubject(ws, modPath), scopeEngineVersion(ws, modPath))
+    let libraries = settings.scopeSetting(path: "/" + modPath, key: "generateLibraries")
 
     Mod(
       rootPath: modPath,
@@ -714,6 +745,7 @@ type PythonSdk {
       migrating: migratingModule(ws, modPath),
       engineVersion: scopeEngineVersion(ws, modPath),
       targetVersion: targetVersionOf(setting),
+      generateLibraries: if (libraries == null) { generateLibraries } else { libraries.asBoolean },
       clients: null,
     )
   }
@@ -748,6 +780,7 @@ type PythonSdk {
       migrating: false,
       engineVersion: "",
       targetVersion: targetVersionOf(targetVersion),
+      generateLibraries: generateLibraries,
       clients: [] :: [ModuleSource!]!,
     )
     let names = staged.naming.typeNames(names: [name])

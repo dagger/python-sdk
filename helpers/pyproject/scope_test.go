@@ -56,6 +56,81 @@ func TestEditScopeKeepsAMatchingFileByteForByte(t *testing.T) {
 	}
 }
 
+func published() scopeEdit {
+	return scopeEdit{
+		Stale:        []string{"sdk", "clients/core"},
+		Dependencies: []string{"dagger-io==1.0.0-beta.31", "dagger-clients-core==1.0.0-beta.31"},
+	}
+}
+
+func TestEditScopeMovesToPublishedLibrariesAndBack(t *testing.T) {
+	pinned := `[project]
+name = "my-module"
+version = "0.1.0"
+requires-python = ">=3.14"
+dependencies = ["dagger-io==1.0.0-beta.31", "dagger-clients-core==1.0.0-beta.31"]
+
+[build-system]
+requires = ["uv_build>=0.8.4,<0.12.0"]
+build-backend = "uv_build"
+
+[tool.uv.workspace]
+members = []
+
+[tool.uv.sources]
+`
+	if got := mustEdit(t, scopeTemplate, published()); got != pinned {
+		t.Errorf("got:\n%s\nwant:\n%s", got, pinned)
+	}
+	if got := mustEdit(t, pinned, published()); got != pinned {
+		t.Errorf("a file that already matches was rewritten:\n%s", got)
+	}
+	if got := mustEdit(t, pinned, coreOnly()); got != scopeTemplate {
+		t.Errorf("got:\n%s\nwant:\n%s", got, scopeTemplate)
+	}
+	moved := published()
+	moved.Dependencies = []string{"dagger-io==1.0.0-beta.32", "dagger-clients-core==1.0.0-beta.32"}
+	if got := mustEdit(t, pinned, moved); got != strings.ReplaceAll(pinned, "beta.31", "beta.32") {
+		t.Errorf("the pins did not follow the target:\n%s", got)
+	}
+}
+
+func TestEditScopePinsInPlace(t *testing.T) {
+	src := `[project]
+name = "my-module"
+dependencies = [
+    # "dagger-io" comes from Dagger
+    'Dagger_IO >=0.18',  # the user's range
+    "httpx>=0.27",
+    "dagger-clients-core"  # no trailing comma
+]
+`
+	want := `[project]
+name = "my-module"
+dependencies = [
+    # "dagger-io" comes from Dagger
+    "dagger-io==1.0.0-beta.31",  # the user's range
+    "httpx>=0.27",
+    "dagger-clients-core==1.0.0-beta.31"  # no trailing comma
+]
+
+[tool.uv.workspace]
+members = []
+`
+	if got := mustEdit(t, src, published()); got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestEditScopeKeepsTheUsersVersionOnGeneratedLibraries(t *testing.T) {
+	for _, version := range []string{">=0.18", "==0.21.12"} {
+		src := strings.Replace(scopeTemplate, `"dagger-io"`, `"dagger-io`+version+`"`, 1)
+		if got := mustEdit(t, src, coreOnly()); got != src {
+			t.Errorf("the user's version was changed:\n%s", got)
+		}
+	}
+}
+
 func TestEditScopeAddsAClient(t *testing.T) {
 	got := mustEdit(t, scopeTemplate, withLinter())
 	want := `[project]
@@ -592,5 +667,85 @@ dagger-io = { workspace = true }
 `
 	if got := mustEdit(t, vendored, coreOnly()); got != want {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestEditScopeUnpinsHoweverThePinIsWritten(t *testing.T) {
+	src := strings.Replace(mustEdit(t, scopeTemplate, published()),
+		`"dagger-io==1.0.0-beta.31", "dagger-clients-core==1.0.0-beta.31"`,
+		`"dagger-io == 1.0.0-beta.31", "dagger-clients-core==1.0.0-beta.31 ; python_version >= '3.11'"`, 1)
+	if got := mustEdit(t, src, coreOnly()); got != scopeTemplate {
+		t.Errorf("got:\n%s\nwant:\n%s", got, scopeTemplate)
+	}
+}
+
+func TestEditScopePinsWithoutAProject(t *testing.T) {
+	want := `[tool.uv.workspace]
+members = []
+
+[dependency-groups]
+dev = ["dagger-io==1.0.0-beta.31", "dagger-clients-core==1.0.0-beta.31"]
+`
+	got := mustEdit(t, "", published())
+	if got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+	if again := mustEdit(t, got, published()); again != got {
+		t.Errorf("a second edit changed the file:\n%s", again)
+	}
+	if back := mustEdit(t, got, coreOnly()); strings.Contains(back, "==") {
+		t.Errorf("a pin survived the move to generated libraries:\n%s", back)
+	}
+}
+
+func TestEditScopeKeepsCommentsOfADroppedSourceTable(t *testing.T) {
+	src := scopeTemplate + `
+[tool.uv.sources.dagger-clients-old]
+# generated for the old client
+workspace = true
+
+# Keep in sync with CI
+# do not remove
+
+[tool.ruff]
+line-length = 100
+`
+	edit := coreOnly()
+	edit.Stale = []string{"clients/old"}
+	got := mustEdit(t, src, edit)
+	want := scopeTemplate + `
+# generated for the old client
+
+# Keep in sync with CI
+# do not remove
+
+[tool.ruff]
+line-length = 100
+`
+	if got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestEditScopeDropsAMultiLineSource(t *testing.T) {
+	src := strings.Replace(scopeTemplate, "dagger-clients-core = { workspace = true }\n", `dagger-clients-core = { workspace = true }
+dagger-clients-old = [
+    { workspace = true, marker = "sys_platform == 'linux'" },
+    { workspace = true, marker = "sys_platform != 'linux'" },
+]
+mine = { path = "../mine" }
+`, 1)
+	edit := coreOnly()
+	edit.Stale = []string{"clients/old"}
+	got := mustEdit(t, src, edit)
+	if want := strings.Replace(scopeTemplate, "dagger-clients-core = { workspace = true }\n", "dagger-clients-core = { workspace = true }\nmine = { path = \"../mine\" }\n", 1); got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestEditScopeRefusesDottedDependencyGroups(t *testing.T) {
+	_, err := editScope([]byte("dependency-groups.dev = [\"pytest\"]\n\n[tool.uv.workspace]\nmembers = []\n"), published())
+	if err == nil || !strings.Contains(err.Error(), "[dependency-groups]") {
+		t.Errorf("got %v, want a refusal naming [dependency-groups]", err)
 	}
 }

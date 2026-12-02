@@ -41,6 +41,12 @@ type Mod {
   let targetVersion: String!
 
   """
+  Whether the libraries are generated into the module even when its release
+  publishes them.
+  """
+  let generateLibraries: Boolean!
+
+  """
   The module scope's clients, as the engine hands them to generation. Null
   reads them from the workspace config, for a module generated directly.
   """
@@ -109,6 +115,7 @@ type Mod {
         engineVersion: engineVersion,
         migrating: migrating,
         targetVersion: targetVersion,
+        generateLibraries: generateLibraries,
       )
       # The scope writes sdk/ whole, so an entrypoint from an earlier static
       # generation is gone unless it is written again. It also relocks
@@ -130,8 +137,10 @@ type Mod {
         let outside = PyprojectHelper().outsidePaths(scoped, rootPath)
         checkResourcesLoad(scoped, outside)
         let configured = namedWorkspace(scoped, entrypointPath)
-        configured.withDirectory("/" + rootPath + "/" + entrypointPath,
-          entrypointDir(configured, patterns(outside), entrypointPath))
+        let entrypoint = entrypointDir(configured, patterns(outside), entrypointPath)
+        # sdk/ has no ruff.toml of its own without a member in it.
+        let withRuff = if (scope.published) { entrypoint.withNewFile("ruff.toml", scope.generatedRuffConfig) } else { entrypoint }
+        configured.withDirectory("/" + rootPath + "/" + entrypointPath, withRuff)
       } else if (entrypointMode == "own") {
         checkNoResources(PyprojectHelper().outsidePaths(scoped, rootPath))
         scoped
