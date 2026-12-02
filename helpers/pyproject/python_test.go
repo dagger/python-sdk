@@ -50,6 +50,9 @@ func moduleDir(t *testing.T, files map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
 	for name, contents := range files {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -118,5 +121,49 @@ func TestRunPythonRefusalTakesADirectory(t *testing.T) {
 	dir := moduleDir(t, map[string]string{"pyproject.toml": "[project]\nrequires-python = \">=3.10\"\n"})
 	if got := printed(t, "python-refusal", dir); !strings.Contains(got, "needs Python 3.11 or later") {
 		t.Errorf("got %q", got)
+	}
+}
+
+func TestFloorRefusal(t *testing.T) {
+	lock := "version = 1\n"
+	undeclared := "[project]\nname = \"x\"\n"
+	pip := "[project]\nrequires-python = \">=3.10\"\n[tool.dagger]\nuse-uv = false\n"
+	for _, tc := range []struct {
+		files  map[string]string
+		module bool
+		want   string
+	}{
+		{map[string]string{"pyproject.toml": "[project]\nrequires-python = \">=3.11\"\n", "uv.lock": lock}, true, ""},
+		{map[string]string{"pyproject.toml": "[project]\nrequires-python = \">=3.14,<4\"\n"}, true, ""},
+		{map[string]string{"pyproject.toml": "[project]\nrequires-python = \"==3.12.*\"\n"}, true, ""},
+		{map[string]string{"pyproject.toml": undeclared}, true, ""},
+		{map[string]string{"pyproject.toml": "[tool.uv.workspace]\nmembers = []\n", "uv.lock": lock}, false, ""},
+		{map[string]string{}, false, ""},
+		{map[string]string{"pyproject.toml": undeclared, "uv.lock": lock}, true, `declares no requires-python and has a uv.lock. Add requires-python = ">=3.14" to [project], which keeps the Python the module builds on`},
+		{map[string]string{"pyproject.toml": undeclared + "[tool.dagger]\nbase-image = \"python:3.13-slim\"\n", "uv.lock": lock}, true, `Add requires-python = ">=3.11" to [project]`},
+		{map[string]string{"pyproject.toml": undeclared, "uv.lock": lock, ".python-version": "3.13\n"}, true, `Add requires-python = ">=3.11" to [project]`},
+		{map[string]string{"pyproject.toml": undeclared, "uv.lock": lock}, false, `Add requires-python = ">=3.11" to [project]`},
+		{map[string]string{"pyproject.toml": pip, ".python-version": "3.13\n"}, true, ""},
+		{map[string]string{"pyproject.toml": pip, ".python-version": "3.13\n", "uv.lock": lock}, true, `allows Python older than 3.11`},
+		{map[string]string{"pyproject.toml": "[project]\nrequires-python = \">=3.10\"\n", "uv.lock": lock}, true, `requires-python = ">=3.10" allows Python older than 3.11`},
+		{map[string]string{"pyproject.toml": "[project]\nrequires-python = \"<3.15\"\n"}, false, `allows Python older than 3.11`},
+		{map[string]string{"pyproject.toml": "[project]\nrequires-python = \">3.10\"\n"}, true, ""},
+		{map[string]string{"pyproject.toml": "[project]\nrequires-python = \"~=3.10\"\n"}, true, ""},
+		{map[string]string{"pyproject.toml": "[project]\nrequires-python = \"~=3.10\"\n"}, false, `such as requires-python = ">=3.11"`},
+		{map[string]string{"pyproject.toml": "[project]\nrequires-python = \"~=3.10\"\n", "uv.lock": lock}, true, `such as requires-python = ">=3.14", which keeps the Python the module builds on by default`},
+		{map[string]string{"pyproject.toml": "[project]\nrequires-python = \"~=3.10\"\n", "uv.lock": lock, ".python-version": "3.13\n"}, true, `such as requires-python = ">=3.11"`},
+		{map[string]string{"pyproject.toml": "[tool.uv.workspace]\nmembers = [\"libs/*\"]\n", "libs/mylib/pyproject.toml": "[project]\nrequires-python = \">=3.10\"\n"}, false, `the workspace member libs/mylib asks for requires-python = ">=3.10", which allows Python older than 3.11`},
+		{map[string]string{"pyproject.toml": "[tool.uv.workspace]\nmembers = [\"libs/*\"]\n", "libs/mylib/pyproject.toml": "[project]\nrequires-python = \">=3.12\"\n", "uv.lock": lock}, false, ""},
+		{map[string]string{"pyproject.toml": "[tool.uv.workspace]\nmembers = [\"libs/*\"]\nexclude = [\"libs/legacy\"]\n", "libs/legacy/pyproject.toml": "[project]\nrequires-python = \">=3.8\"\n", "libs/mylib/pyproject.toml": "[project]\nrequires-python = \">=3.12\"\n", "uv.lock": lock}, false, ""},
+		{map[string]string{"pyproject.toml": "[project]\nrequires-python = \">=3\"\n", "uv.lock": lock}, true, `allows Python older than 3.11`},
+		{map[string]string{"pyproject.toml": "[project]\nrequires-python = \"==3.*\"\n", "uv.lock": lock}, true, `allows Python older than 3.11`},
+	} {
+		got, err := floorRefusal(moduleDir(t, tc.files), tc.module)
+		if err != nil {
+			t.Fatalf("%v: %v", tc.files, err)
+		}
+		if tc.want == "" && got != "" || tc.want != "" && !strings.Contains(got, tc.want) {
+			t.Errorf("%v (module %v): got %q, want %q", tc.files, tc.module, got, tc.want)
+		}
 	}
 }

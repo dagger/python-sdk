@@ -21,7 +21,8 @@ func main() {
 // formatting: they touch a scope file that generation also owns.
 //
 // get-member-kinds takes a scope directory instead of a file, and
-// python-refusal a module directory.
+// python-refusal a module directory, and floor-refusal a scope directory,
+// followed by "module" for a module's.
 //
 // derive-resources takes a directory of pyproject.toml files at their
 // workspace paths and a module directory in it, and prints as JSON the paths
@@ -63,6 +64,14 @@ func run(args []string) error {
 	}
 	if cmd == "python-refusal" {
 		out, err := pythonRefusal(path)
+		if err != nil {
+			return err
+		}
+		fmt.Print(out)
+		return nil
+	}
+	if cmd == "floor-refusal" {
+		out, err := floorRefusal(path, len(args) > 2 && args[2] == "module")
 		if err != nil {
 			return err
 		}
