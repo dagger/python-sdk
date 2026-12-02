@@ -478,13 +478,10 @@ func (d *document) ensureSection(name string) *section {
 	return d.section(name)
 }
 
+// deleteLine deletes the statement on a line, with all its lines.
 func (d *document) deleteLine(lineStart int) {
-	end := strings.IndexByte(d.text[lineStart:], '\n')
-	if end < 0 {
-		d.text = d.text[:lineStart]
-		return
-	}
-	d.text = d.text[:lineStart] + d.text[lineStart+end+1:]
+	text, _, _ := strings.Cut(d.text[lineStart:], "\n")
+	d.text = d.text[:lineStart] + d.text[d.statementEnd(lineStart, text):]
 }
 
 func (d *document) replace(start, end int, with string) {

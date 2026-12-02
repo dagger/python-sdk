@@ -594,3 +594,19 @@ dagger-io = { workspace = true }
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
 	}
 }
+
+func TestEditScopeDropsAMultiLineSource(t *testing.T) {
+	src := strings.Replace(scopeTemplate, "dagger-clients-core = { workspace = true }\n", `dagger-clients-core = { workspace = true }
+dagger-clients-old = [
+    { workspace = true, marker = "sys_platform == 'linux'" },
+    { workspace = true, marker = "sys_platform != 'linux'" },
+]
+mine = { path = "../mine" }
+`, 1)
+	edit := coreOnly()
+	edit.Stale = []string{"clients/old"}
+	got := mustEdit(t, src, edit)
+	if want := strings.Replace(scopeTemplate, "dagger-clients-core = { workspace = true }\n", "dagger-clients-core = { workspace = true }\nmine = { path = \"../mine\" }\n", 1); got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
