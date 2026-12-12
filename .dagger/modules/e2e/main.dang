@@ -1167,20 +1167,41 @@ type E2e {
   A call writes nothing into the module's mounted source. The build compiled
   the module's code, so the call that imports it finds its bytecode. Without
   that, each call writes the bytecode into the mount, and a mount a call
-  changed is a new snapshot for each call.
+  changed is a new snapshot for each call. The mount stays the call's to
+  write, so a source that a call rewrites is imported as the call wrote it.
+  The module here has a file at its top level named after a standard library
+  module, `compileall`, which the compile step must not run.
   """
   pub runtimeCallWritesNothingCheck(ws: Workspace!): Void @check {
-    let runtime = pythonSdkRuntime.moduleRuntime(modSource: ws.moduleSource("/" + runtimeModulePath), introspectionJson: null)
+    let moduleDir = "/" + runtimeModulePath
+    let tree = ws
+      .withNewFile(moduleDir + "/src/runtime_app/generated.py", "VALUE = \"default\"\n")
+      .withNewFile(moduleDir + "/compileall.py", "raise RuntimeError(\"the build ran the module's own code\")\n")
+    let runtime = pythonSdkRuntime.moduleRuntime(modSource: tree.moduleSource(moduleDir), introspectionJson: null)
     let source = runtime.workdir
     let before = runtime.directory(source)
-    let compiled = before.glob("src/runtime_app/__pycache__/*.pyc")
-    assert(compiled.length > 0, "the build did not compile the module's code into its source")
+    # Both files, though the module imports neither at its start.
+    assert(before.glob("src/runtime_app/__pycache__/__init__.*.pyc").length > 0, "the build did not compile the module's code into its source")
+    assert(before.glob("src/runtime_app/__pycache__/generated.*.pyc").length > 0, "the build did not compile a source that the module does not import at its start")
 
     let after = runtime.withExec(["python", "-c", "import runtime_app"]).directory(source)
     assert(after.digest == before.digest, "a call that imports the module changed its source")
 
+    let rewritten = runtime.withExec(["python", "-c", rewriteScript]).stdout.trimSpace
+    assert(rewritten == "from this call", "a source that the call wrote was imported as " + rewritten)
+
     null
   }
+
+  """
+  Rewrites a source that the build compiled, then imports it for the first time.
+  """
+  let rewriteScript: String! = [
+    "import pathlib",
+    "pathlib.Path('src/runtime_app/generated.py').write_text('VALUE = \"from this call\"\\n')",
+    "from runtime_app import generated",
+    "print(generated.VALUE)",
+  ].join("\n")
 
   """
   When the runtime's build compiled the standard library, with unchecked-hash

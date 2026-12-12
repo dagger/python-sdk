@@ -279,13 +279,20 @@ type PythonModuleBuild {
   makes a new snapshot of the mount for each call, with the same files in each.
   The code is what `src` and the top level hold, the same files the build reads
   for the module's object types.
+
+  The bytecode is keyed on the hash of its source, and checked. Unlike the
+  standard library's, this source is in a mount that a call may write to, and
+  a call that rewrites a file and then imports it must get the new code. An
+  import that finds source and bytecode in step writes nothing. Isolated mode
+  keeps the compiler from importing a file of the module that is named like one
+  of its own imports.
   """
   let compileSource(ctr: Container!): Container! {
     # Best effort: a file that doesn't compile is an error of the call that
     # imports it, as before.
-    ctr.withExec(["python", "-c",
+    ctr.withExec(["python", "-I", "-c",
       "import compileall, glob, py_compile\n" +
-      "mode = py_compile.PycInvalidationMode.UNCHECKED_HASH\n" +
+      "mode = py_compile.PycInvalidationMode.CHECKED_HASH\n" +
       "compileall.compile_dir('src', quiet=2, force=True, invalidation_mode=mode)\n" +
       "for path in glob.glob('*.py'):\n" +
       "    compileall.compile_file(path, quiet=2, force=True, invalidation_mode=mode)\n",
