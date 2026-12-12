@@ -99,7 +99,7 @@ type PythonModuleBuild {
         .withEnvVariable("DAGGER_MODULE", moduleName)
         .withEnvVariable("DAGGER_DEFAULT_PYTHON_PACKAGE", packageName)
 
-      install(built, source, cfg)
+      compileSource(install(built, source, cfg))
         .withEnvVariable("DAGGER_MAIN_OBJECT", mainObject)
     }
   }
@@ -269,6 +269,27 @@ type PythonModuleBuild {
       # the same command that resolves the project's dependencies on them.
       ctr.withExec(["pip", "install"] + localPackages(cfg) + ["-e", "."])
     }
+  }
+
+  """
+  The bytecode of the module's own code, compiled once into the mounted
+  source, where every call finds it. The editable install leaves the module's
+  code in the mount and uv compiles only what it copies, so without this each
+  call compiles that code again and writes the bytecode into the mount, which
+  makes a new snapshot of the mount for each call, with the same files in each.
+  The code is what `src` and the top level hold, the same files the build reads
+  for the module's object types.
+  """
+  let compileSource(ctr: Container!): Container! {
+    # Best effort: a file that doesn't compile is an error of the call that
+    # imports it, as before.
+    ctr.withExec(["python", "-c",
+      "import compileall, glob, py_compile\n" +
+      "mode = py_compile.PycInvalidationMode.UNCHECKED_HASH\n" +
+      "compileall.compile_dir('src', quiet=2, force=True, invalidation_mode=mode)\n" +
+      "for path in glob.glob('*.py'):\n" +
+      "    compileall.compile_file(path, quiet=2, force=True, invalidation_mode=mode)\n",
+    ], expect: ReturnType.ANY)
   }
 
   """

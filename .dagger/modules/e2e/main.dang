@@ -1164,6 +1164,25 @@ type E2e {
   }
 
   """
+  A call writes nothing into the module's mounted source. The build compiled
+  the module's code, so the call that imports it finds its bytecode. Without
+  that, each call writes the bytecode into the mount, and a mount a call
+  changed is a new snapshot for each call.
+  """
+  pub runtimeCallWritesNothingCheck(ws: Workspace!): Void @check {
+    let runtime = pythonSdkRuntime.moduleRuntime(modSource: ws.moduleSource("/" + runtimeModulePath), introspectionJson: null)
+    let source = runtime.workdir
+    let before = runtime.directory(source)
+    let compiled = before.glob("src/runtime_app/__pycache__/*.pyc")
+    assert(compiled.length > 0, "the build did not compile the module's code into its source")
+
+    let after = runtime.withExec(["python", "-c", "import runtime_app"]).directory(source)
+    assert(after.digest == before.digest, "a call that imports the module changed its source")
+
+    null
+  }
+
+  """
   When the runtime's build compiled the standard library, with unchecked-hash
   bytecode. The generated entrypoint compiles it once per source state instead.
   """
