@@ -527,6 +527,7 @@ type Scope {
         "LICENSE",
         "README.md",
         "src/**/*.py",
+        "src/**/*.pyi",
         "src/**/*.typed",
         "!" + "src/dagger/client/gen.py",
       ])
