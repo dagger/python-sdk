@@ -22,6 +22,8 @@ from anyio.abc import ByteStream, Listener, SocketStream
 from opentelemetry import propagate
 
 from dagger.client._core import Context
+from dagger.client._reverse import SocketServer
+from dagger.client.base import Type
 from dagger.client.stream_pb2 import ConnectionData
 from dagger.client.stream_pb2_grpc import SocketStub
 
@@ -182,3 +184,33 @@ async def forward(listener: Listener[SocketStream], sock: _Object) -> None:
             await listener.serve(relay)
     except* anyio.ClosedResourceError:
         pass
+
+
+async def _listener_id(listener: _Object) -> str:
+    if not (
+        isinstance(listener, Type) and listener._graphql_name() == "SocketListener"  # noqa: SLF001
+    ):
+        msg = "Expected a SocketListener"
+        raise TypeError(msg)
+    return await listener.id()
+
+
+async def listen(listener: _Object) -> SocketServer:
+    """Serve a socket listener. Each accepted connection is an AnyIO byte stream.
+
+    Requires asyncio and Unix socket support. Closing the server releases
+    the registration so the same listener can be served again.
+
+    Example::
+
+        listener = core().socket_listener()
+        async with await socket.listen(listener) as server:
+            async with anyio.create_task_group() as group:
+                group.start_soon(server.serve, handle_request)
+                await use_socket(listener.socket())
+                group.cancel_scope.cancel()
+    """
+    listener_id = await _listener_id(listener)
+    session = listener._ctx.conn.session  # noqa: SLF001
+    with _rpc_errors():
+        return await session.reverse_server.listen(session, listener_id)

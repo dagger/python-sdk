@@ -114,6 +114,14 @@ class ClientSession(ResourceManager):
         )
 
     @functools.cached_property
+    def reverse_server(self):
+        from dagger.client._reverse import ReverseServer
+
+        server = ReverseServer(self.conn)
+        self.stack.push_async_callback(server.aclose)
+        return server
+
+    @functools.cached_property
     def grpc_channel(self):
         """Open one gRPC channel on the session port when first needed."""
         # Not at import: a module's process imports this file on every call,
@@ -177,8 +185,9 @@ class ClientSession(ResourceManager):
         logger.debug("Closing client session to GraphQL server")
         await super().close()
         self._client = None
-        # The stack closed it: a session started again opens a new one.
+        # The stack closed them: a session started again opens new ones.
         vars(self).pop("grpc_channel", None)
+        vars(self).pop("reverse_server", None)
 
 
 def _transport_message(e: httpx.TransportError) -> str:

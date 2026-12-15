@@ -1,16 +1,30 @@
+import asyncio
 from unittest.mock import AsyncMock
 
 import anyio
+import anyio.lowlevel
 import grpc
 import pytest
 from anyio.abc import SocketAttribute
 
 from dagger import socket
 from dagger.client._core import Context
-from dagger.client._session import ConnectParams, SingleConnection
-from dagger.client.gen import Socket
-from dagger.client.stream_pb2 import ConnectionData
-from dagger.client.stream_pb2_grpc import SocketServicer, add_SocketServicer_to_server
+from dagger.client._reverse import ReverseServer, _copy
+from dagger.client._session import (
+    BaseConnection,
+    ClientSession,
+    ConnectParams,
+    SingleConnection,
+)
+from dagger.client.gen import Client, Socket
+from dagger.client.stream_pb2 import ConnectionData, Listening
+from dagger.client.stream_pb2_grpc import (
+    SocketListenerServicer,
+    SocketServicer,
+    SocketStub,
+    add_SocketListenerServicer_to_server,
+    add_SocketServicer_to_server,
+)
 
 pytestmark = pytest.mark.anyio
 
@@ -62,6 +76,45 @@ async def session(monkeypatch: pytest.MonkeyPatch):
         await server.stop(0)
 
 
+class _ListenerSession:
+    def __init__(self):
+        self.created = 0
+
+    async def execute(self, query: str):
+        if "socketListener" in query:
+            self.created += 1
+            await anyio.lowlevel.checkpoint()
+            return {"socketListener": {"id": f"listener-{self.created}"}}
+        assert 'node(id: "listener-1")' in query
+        if "socket {" in query:
+            return {"node": {"socket": {"id": "socket-1"}}}
+        return {"node": {"id": "listener-1"}}
+
+    async def close(self):
+        pass
+
+
+class _ListenerConnection(BaseConnection):
+    def __init__(self):
+        self.session = _ListenerSession()  # type: ignore[assignment]
+
+
+async def test_listener_identity():
+    conn = _ListenerConnection()
+    listener = Client(Context(conn=conn)).socket_listener()
+    sock = listener.socket()
+    assert conn.session.created == 0
+    ids = await asyncio.gather(sock.id(), listener.id(), listener.socket().id())
+    assert ids == ["socket-1", "listener-1", "socket-1"]
+    assert conn.session.created == 1
+
+
+async def test_listen_takes_only_a_listener():
+    sock = Socket(Context(conn=_ListenerConnection()))
+    with pytest.raises(TypeError, match="Expected a SocketListener"):
+        await socket.listen(sock)
+
+
 async def test_half_close(session):
     target, server = session
     async with await socket.dial(target("half")) as stream:
@@ -76,13 +129,16 @@ async def test_dial_after_reconnect(session):
     target, _ = session
     sock = target("echo")
     connection = sock._ctx.conn
+    servers = []
     for _ in range(2):
         await connection.connect()
+        servers.append(connection.session.reverse_server)
         async with await socket.dial(sock) as stream:
             await stream.send(b"again")
             await stream.send_eof()
             assert await stream.receive() == b"again"
         await connection.close()
+    assert servers[0] is not servers[1]
 
 
 async def test_status(session):
@@ -155,3 +211,63 @@ async def test_forward(session, stop):
                 await listener.aclose()
         with pytest.raises(anyio.EndOfStream):
             await first.receive()
+
+
+class _Registrations(SocketListenerServicer):
+    async def Listen(self, requests, context):  # noqa: N802
+        request = await anext(aiter(requests))
+        assert (request.listener_id, request.server_id) == ("app", "server-1")
+        yield Listening()
+        async for _ in requests:
+            pass
+
+
+async def test_reverse_server():
+    upgraded = asyncio.get_running_loop().create_future()
+
+    async def upgrade(reader, writer):
+        request = await reader.readuntil(b"\r\n\r\n")
+        assert b"Upgrade: dagger-socket-v1\r\n" in request
+        writer.write(
+            b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: dagger-socket-v1\r\n"
+            b"Dagger-Socket-Server: server-1\r\n\r\n"
+        )
+        assert await reader.readexactly(1) == b"\x00"
+        upgraded.set_result((reader, writer))
+
+    async def bridge(reader, writer):
+        engine_reader, engine_writer = await upgraded
+        await asyncio.gather(_copy(reader, engine_writer), _copy(engine_reader, writer))
+
+    registrations = grpc.aio.server()
+    add_SocketListenerServicer_to_server(_Registrations(), registrations)
+    session_port = registrations.add_insecure_port("127.0.0.1:0")
+    await registrations.start()
+    upgrades = await asyncio.start_server(upgrade, "127.0.0.1", 0)
+    bridges = await asyncio.start_server(bridge, "127.0.0.1", 0)
+    reverse = ReverseServer(
+        ConnectParams(port=upgrades.sockets[0].getsockname()[1], session_token="t")
+    )
+    session = ClientSession(ConnectParams(port=session_port, session_token="t"))
+    engine = grpc.aio.insecure_channel(
+        f"127.0.0.1:{bridges.sockets[0].getsockname()[1]}"
+    )
+    try:
+        with anyio.fail_after(10):
+            async with await reverse.listen(session, "app") as server:
+                call = SocketStub(engine).Connect(
+                    metadata=(("dagger-object-id", "app"),)
+                )
+                async with await server.accept() as conn:
+                    await call.write(ConnectionData(data=b"ping"))
+                    assert await conn.receive() == b"ping"
+                    await conn.send(b"pong")
+                    assert (await call.read()).data == b"pong"
+                call.cancel()
+    finally:
+        await engine.close()
+        await reverse.aclose()
+        await session.close()
+        upgrades.close()
+        bridges.close()
+        await registrations.stop(0)
