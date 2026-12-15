@@ -306,6 +306,15 @@ def test_client_contributed_field_that_returns_an_id_of_its_receiver():
     assert "return Binding(" in code
 
 
+def test_client_contributed_field_loads_the_declared_type():
+    binding = 'report: ID! @expectedType(name: "File") @sourceMap(module: "linter")'
+    code = _linter(_LINTER, Binding=binding)
+
+    assert "async def report(binding: Binding, /) -> File:" in code
+    assert '_ctx = _client_select(binding, _TARGET, "report", _args)' in code
+    assert 'return File(_ctx.select_id("File", _id))' in code
+
+
 def test_client_contributed_field_receiver_avoids_an_argument_name():
     env = """
         withLinter(env: ID @expectedType(name: "Env")): Env!
@@ -1174,3 +1183,25 @@ def test_write_global_writes_next_to_the_namespace(tmp_path):
 
     assert root == tmp_path / "dagger_global"
     assert {p.name: p.read_text() for p in root.iterdir()} == files
+
+
+@pytest.mark.anyio
+async def test_typed_id_is_resolved_once_per_call(installed, monkeypatch):
+    schema = _schema(Query='openFile: ID! @expectedType(name: "File")')
+    global_ = installed(schema)
+    requests = []
+
+    async def execute(_session, query):
+        requests.append(query)
+        if "openFile" in query:
+            return {"openFile": "file-1"}
+        return {"node": {"id": "file-1"}}
+
+    monkeypatch.setattr(Session, "execute", execute)
+    result = await global_.dag.open_file()
+    assert isinstance(result, global_.File)
+    assert len(requests) == 1
+    assert "openFile" in requests[0]
+    assert await result.id() == "file-1"
+    assert 'node(id: "file-1")' in requests[1]
+    assert "... on File" in requests[1]

@@ -807,22 +807,15 @@ class _ObjectField:
             ctx.legacy_sdk_compat,
         )
 
-        # Any field in the API that returns an ID for its parent object should
-        # return the binding for the object instead in the SDK to allow continued
-        # chaining, except if it's called "id".
-        #
-        # For example, the API `Service { start: ID! @expectedType(name: "Service") }`
-        # should produce the following binding signature:
-        # >>> class Service:
-        # ...     async def start(self) -> Self: ...
-        #
+        # An ID handle can name the receiver (Service.start) or a different
+        # type (LLM.spawn). The id field itself always returns the raw ID.
         self.convert_id = False
         if (
             name != "id"
             and is_id_type(field.type)
-            and self.is_leaf
+            and not is_list_type(field.type)
             and self.expected_type
-            and self.parent_name == self.expected_type
+            and (self.parent_name == self.expected_type or is_required_type(field.type))
         ):
             self.type = self.expected_type
             self.convert_id = True
@@ -884,7 +877,7 @@ class _ObjectField:
     def func_body(self) -> Iterator[str]:
         yield from self.func_prelude()
 
-        if self.convert_id:
+        if self.convert_id and self.type == self.parent_name:
             args = (self.receiver, f'"{self.graphql_name}"', "_args")
             call = f"execute_sync({', '.join(args)})"
             yield f"return await {self.receiver}._ctx.{call}"
@@ -892,7 +885,9 @@ class _ObjectField:
 
         yield f"_ctx = {self.select_expr()}"
 
-        if not self.is_exec:
+        if self.convert_id:
+            yield from self.load_id()
+        elif not self.is_exec:
             # Use the concrete client class for interface types
             t = self._iface_client_name(self.type)
             yield f"return {t}(_ctx)"
@@ -904,6 +899,13 @@ class _ObjectField:
             yield "await _ctx.execute()"
         else:
             yield f"return await _ctx.execute({self.type})"
+
+    def load_id(self) -> Iterator[str]:
+        """Load the selected ID through the client for its declared type."""
+        target = self.ctx.schema.get_type(self.type)
+        client = f"_{self.type}Client" if is_interface_type(target) else self.type
+        yield f"_id = await _ctx.execute({self.ctx.helper('Scalar')})"
+        yield f'return {client}(_ctx.select_id("{self.type}", _id))'
 
     def func_prelude(self) -> Iterator[str]:
         """Everything in the body that comes before the selection."""

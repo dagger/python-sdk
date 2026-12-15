@@ -146,9 +146,6 @@ class _ContributedField(_ObjectField):
         super().__init__(ctx, name, field, parent)
         self.receiver = format_name(parent.name)
         self.receiver_is_interface = is_interface_type(parent)
-        self.receiver_class = (
-            f"_{parent.name}Client" if self.receiver_is_interface else parent.name
-        )
         if self.receiver in {arg.name for arg in self.args}:
             self.receiver += "_"
         for arg in self.args:
@@ -189,8 +186,7 @@ class _ContributedField(_ObjectField):
         # query before the module is loaded: the selection needs the target.
         yield from self.func_prelude()
         yield f"_ctx = {self.select_expr()}"
-        yield "_id = await _ctx.execute(_Scalar)"
-        yield f'return {self.receiver_class}(_ctx.select_id("{self.parent_name}", _id))'
+        yield from self.load_id()
 
     def render(self, name: str | None = None) -> str:
         return _block(self.func_signature(name), indent(self.func_body()))
