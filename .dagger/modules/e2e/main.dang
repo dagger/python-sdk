@@ -2098,7 +2098,8 @@ type E2e {
   A scope on published libraries refuses, before it writes anything, a Python
   floor below dagger-io's, and a uv.lock with no floor at all, which uv would
   lock for the Python generation runs. A module that asks for no Python, with
-  no lock, still builds on the default image.
+  no lock, still builds on the default image, and one that asks for a Python
+  in .python-version or requires-python builds on that.
   """
   pub publishedPythonFloorCheck(ws: Workspace!): Void @check {
     let name = "toml-generate-app"
@@ -2162,6 +2163,10 @@ type E2e {
     let generated = regenerate(publishedSdk, aliased, tomlGenerateModulePath, name)
     assertNotContains(generated.file(root + "/pyproject.toml").contents, "requires-python", "generation wrote a Python floor")
     assertContains(cli(playground(generated), ["-m", tomlGenerateModulePath, "call", "python"]).stdout, "3.14", "a module asking for no Python left the default image")
+    let pinned = generated.withNewFile(root + "/.python-version", "3.13\n")
+    assertContains(cli(playground(pinned), ["-m", tomlGenerateModulePath, "call", "python"]).stdout, "3.13.", "a module pinned to Python 3.13 runs on another")
+    let floored = generated.withNewFile(root + "/pyproject.toml", generated.file(root + "/pyproject.toml").contents.replace("[project]\n", "[project]\nrequires-python = \">=3.13\"\n"))
+    assertContains(cli(playground(floored), ["-m", tomlGenerateModulePath, "call", "python"]).stdout, "3.13.", "a module asking for Python 3.13 or later runs on another")
     null
   }
 

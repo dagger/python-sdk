@@ -225,7 +225,7 @@ type PythonModuleBuild {
         ["-r", projectCfg]
       }
       mounted
-        .withExec(["uv", "pip", "install", "--no-editable"] + localPackages(cfg) + deps)
+        .withExec(["uv", "pip", "install", "--no-editable"] + cfg.locals + deps)
         .withoutMount(inputsPath)
     }
   }
@@ -242,7 +242,7 @@ type PythonModuleBuild {
     } else {
       # pip reads no uv sources, so every local package goes in by path, in
       # the same command that resolves the project's dependencies on them.
-      ctr.withExec(["pip", "install"] + localPackages(cfg) + ["-e", "."])
+      ctr.withExec(["pip", "install"] + cfg.locals + ["-e", "."])
     }
   }
 
@@ -306,20 +306,6 @@ type PythonModuleBuild {
       .reject { path => path.hasSuffix("/") }
     files.map { path => parentDir(path) }.uniq.reduce(directory) { tree, parent =>
       tree.withFiles(parent, files.filter { path => parentDir(path) == parent }.map { path => dir.file(path) })
-    }
-  }
-
-  """
-  What the module installs from its own tree: the members of a scope's
-  workspace that the project depends on, directly or through another member,
-  the way `uv sync` picks them; or the vendored library of the layout before.
-  A member nothing depends on is not installed: it may not even install here.
-  """
-  let localPackages(cfg: PyConfig!): [String!]! {
-    if (cfg.isScope) {
-      cfg.locals
-    } else {
-      ["./" + genDir]
     }
   }
 
@@ -406,26 +392,11 @@ type PythonModuleBuild {
     if (cfg.baseImage != "") {
       cfg.baseImage
     } else {
-      let version = pythonVersionFor(cfg)
-      let wanted = "python:" + version + "-slim"
-      if (version == "" or defaultBaseImage.hasPrefix(wanted)) {
+      let wanted = "python:" + cfg.pythonVersion + "-slim"
+      if (cfg.pythonVersion == "" or defaultBaseImage.hasPrefix(wanted)) {
         defaultBaseImage
       } else {
         wanted
-      }
-    }
-  }
-
-  let pythonVersionFor(cfg: PyConfig!): String! {
-    if (source.exists(".python-version")) {
-      source.file(".python-version").contents.trimSpace
-    } else {
-      # requires-python is a floor, but with `>=` or `==` it names a supported version.
-      let minimum = cfg.requiresPython.trimSpace
-      if (minimum.hasPrefix("==") or minimum.hasPrefix(">=")) {
-        minimum.trimPrefix("==").trimPrefix(">=").trimSpace
-      } else {
-        ""
       }
     }
   }
@@ -475,7 +446,7 @@ What this runtime reads from a module's pyproject.toml.
 """
 type PyConfig {
   pub projectName: String!
-  pub requiresPython: String!
+  pub pythonVersion: String!
   pub baseImage: String!
   pub useUv: Boolean!
   pub uvVersion: String!
@@ -494,7 +465,10 @@ type PyConfig {
   pub members: [String!]!
 
   """
-  The member directories the project depends on, as localPackages names them.
+  What the module installs from its own tree: the members of a scope's
+  workspace that the project depends on, directly or through another member,
+  the way `uv sync` picks them; or the vendored library of the layout before.
+  A member nothing depends on is not installed: it may not even install here.
   """
   pub locals: [String!]!
 

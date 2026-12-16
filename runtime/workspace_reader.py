@@ -115,15 +115,25 @@ project = table(doc, 'project')
 dagger = table(doc, 'tool', 'dagger')
 indexes = table(doc, 'tool', 'uv').get('index')
 indexes = [index for index in (indexes if isinstance(indexes, list) else [indexes]) if isinstance(index, dict) and text(index.get('name')) == '']
+is_scope = on_core or vendored in members
+base_image = text(dagger.get('base-image'))
+pinned = os.path.join(module, '.python-version')
+if not base_image and os.path.exists(pinned):
+    with open(pinned) as f:
+        python_version = f.read().strip()
+else:
+    # requires-python is a floor, but with >= or == it names a supported version.
+    floor = re.match(r'\s*(?:==|>=)(.*)', text(project.get('requires-python')))
+    python_version = floor.group(1).strip() if floor else ''
 config = {
     'projectName': text(project.get('name')),
-    'requiresPython': text(project.get('requires-python')),
-    'baseImage': text(dagger.get('base-image')),
+    'pythonVersion': python_version,
+    'baseImage': base_image,
     'useUv': flag(dagger.get('use-uv'), True),
     'uvVersion': text(dagger.get('uv-version')),
-    'isScope': on_core or vendored in members,
+    'isScope': is_scope,
     'members': members,
-    'locals': ['./' + rel for rel in dirs if rel in needed],
+    'locals': ['./' + rel for rel in dirs if rel in needed] if is_scope else ['./' + vendored],
     'inputs': ['.'] if whole else above + [os.path.normpath(os.path.join(sub, p)) for p in inputs],
     'vendorPath': text(table(doc, 'tool', 'uv', 'sources', 'dagger-io').get('path')),
     'indexURL': next((text(index.get('url')) for index in indexes if flag(index.get('default'), False)), ''),

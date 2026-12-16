@@ -54,7 +54,7 @@ func atoi(s string) int {
 // when it can. uv locks the module to the SDK's floor, but the runtime builds
 // it on the Python the module asks for, where the install then fails.
 //
-// The Python is read the way baseImageFor and pythonVersionFor in
+// The Python is read the way runtime/workspace_reader.py and baseImageFor in
 // runtime/build.dang pick the base image; keep them in step.
 func pythonRefusal(dir string) (string, error) {
 	data, err := os.ReadFile(filepath.Join(dir, "pyproject.toml"))
