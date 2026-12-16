@@ -75,6 +75,13 @@ _EXPECTED_TYPE_SCHEMA = build_schema("""
         | ARGUMENT_DEFINITION
         | INPUT_FIELD_DEFINITION
     type Foo { sync: ID! @expectedType(name: "Foo") }
+    interface Syncer { sync: ID! @expectedType(name: "Syncer") }
+    type Agent { id: ID! @expectedType(name: "Agent") }
+    type LLM {
+        spawn: ID! @expectedType(name: "Agent")
+        syncer: ID! @expectedType(name: "Syncer")
+        opaque: ID!
+    }
     type Secret { plaintext: String! }
     type Query {
         fn(secret: ID! @expectedType(name: "Secret")): String
@@ -284,6 +291,26 @@ def test_core_sync(ctx: Context):
     assert str(handler.func_body()).endswith(
         'return await self._ctx.execute_sync(self, "sync", _args)'
     )
+
+
+@pytest.mark.parametrize(
+    ("name", "result", "client"),
+    [("spawn", "Agent", "Agent"), ("syncer", "Syncer", "_SyncerClient")],
+)
+def test_typed_id_result(ctx: Context, name: str, result: str, client: str):
+    llm = _EXPECTED_TYPE_SCHEMA.type_map["LLM"]
+    handler = _ObjectField(ctx, name, llm.fields[name], llm)
+
+    assert handler.func_signature() == f"async def {name}(self) -> {result}:"
+    assert f'return {client}(_ctx.select_id("{result}", _id))' in handler.func_body()
+
+
+def test_unannotated_id_result(ctx: Context):
+    llm = _EXPECTED_TYPE_SCHEMA.type_map["LLM"]
+    handler = _ObjectField(ctx, "opaque", llm.fields["opaque"], llm)
+
+    assert handler.func_signature() == "async def opaque(self) -> str:"
+    assert handler.func_body().endswith("return await _ctx.execute(str)")
 
 
 def test_generate_modern_id_surface():
