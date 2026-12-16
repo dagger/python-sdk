@@ -25,13 +25,9 @@ type PythonModuleBuild {
   let modSourceDirPath: String! = "/src"
   let venvPath: String! = "/opt/venv"
   let genDir: String! = "sdk"
-  let clientsDir: String! = "clients"
-  let sdkGenPath: String! = "src/dagger/client/gen.py"
   let projectCfg: String! = "pyproject.toml"
   let pipCompileLock: String! = "requirements.lock"
   let uvLock: String! = "uv.lock"
-  let uvCacheVolume: String! = "modpython-uv"
-  let pipCacheVolume: String! = "modpython-pip"
 
   #<externals>
   # Committed single-FROM Dockerfiles so Dependabot keeps the digests fresh.
@@ -70,17 +66,17 @@ type PythonModuleBuild {
   pub installed: Container! {
     if (source.exists(projectCfg) == false) {
       raise "module \"" + moduleName + "\" has no " + projectCfg + "; run `dagger generate` and commit the generated files"
-    } else if (hasPythonFiles(source) == false) {
+    } else if (hasPythonFiles == false) {
       raise "no python files found in module source"
     } else {
       let cfg = pyConfig
-      checkGeneratedFiles(source, moduleName, requiredGeneratedFiles(source, cfg))
+      checkGeneratedFiles(requiredGeneratedFiles(cfg))
 
-      let baseImage = baseImageFor(source, cfg)
+      let baseImage = baseImageFor(cfg)
       let uvImage = uvImageFor(cfg)
       # Unique per module source: the uv cache keys some entries on source paths.
       let contextDirPath = modSourceDirPath + "/" + source.digest
-      let packageName = packageNameFor(moduleName, cfg)
+      let packageName = packageNameFor(cfg)
 
       let compiled = base(baseImage, uvImage, cfg)
         .withEnvVariable("UV_COMPILE_BYTECODE", "1")
@@ -89,14 +85,14 @@ type PythonModuleBuild {
         # Unchecked: the bytecode and its source only change together, in a
         # new layer, and checking reads and hashes every source on each call.
         .withEnvVariable("PYC_INVALIDATION_MODE", "UNCHECKED_HASH")
-      let built = dependencies(compiled, source, cfg)
+      let built = dependencies(compiled, cfg)
         .withWorkdir(join(contextDirPath, subPath))
         .withMountedDirectory(contextDirPath, withoutVenv)
         # Last, so the layers above are shared between modules.
         .withEnvVariable("DAGGER_MODULE", moduleName)
         .withEnvVariable("DAGGER_DEFAULT_PYTHON_PACKAGE", packageName)
 
-      compileSource(install(built, source, cfg))
+      compileSource(install(built, cfg))
         .withEnvVariable("DAGGER_MAIN_OBJECT", mainObject)
     }
   }
@@ -179,7 +175,7 @@ type PythonModuleBuild {
       .withEnvVariable("PIP_ROOT_USER_ACTION", "ignore")
       .withMountedFile("/usr/local/bin/uv", uvBins.file("uv"))
       .withMountedFile("/usr/local/bin/uvx", uvBins.file("uvx"))
-      .withMountedCache("/root/.cache/uv", cacheVolume(uvCacheVolume))
+      .withMountedCache("/root/.cache/uv", cacheVolume("modpython-uv"))
       .withEnvVariable("DAGGER_UV_IMAGE", uvImage)
       .withEnvVariable("DAGGER_UV_VERSION", imageTag(uvImage))
       .withEnvVariable("UV_SYSTEM_PYTHON", "1")
@@ -190,7 +186,7 @@ type PythonModuleBuild {
     let withPip = if (cfg.useUv) {
       ctr
     } else {
-      ctr.withMountedCache("/root/.cache/pip", cacheVolume(pipCacheVolume))
+      ctr.withMountedCache("/root/.cache/pip", cacheVolume("modpython-pip"))
     }
     let withIndex = if (cfg.indexURL == "") {
       withPip
@@ -210,7 +206,7 @@ type PythonModuleBuild {
   clients are installed non-editable so uv compiles their bytecode once, not
   on every call into a throwaway mount.
   """
-  let dependencies(ctr: Container!, source: Directory!, cfg: PyConfig!): Container! {
+  let dependencies(ctr: Container!, cfg: PyConfig!): Container! {
     if (cfg.useUv == false) {
       # pip installs a project's dependencies only with the project itself.
       ctr
@@ -248,7 +244,7 @@ type PythonModuleBuild {
   """
   The module's own package, editable, on top of its dependencies.
   """
-  let install(ctr: Container!, source: Directory!, cfg: PyConfig!): Container! {
+  let install(ctr: Container!, cfg: PyConfig!): Container! {
     if (cfg.useUv and source.exists(uvLock)) {
       # uv pip ignores VIRTUAL_ENV while UV_SYSTEM_PYTHON is set.
       ctr.withExec(["uv", "pip", "install", "--python", venvPath + "/bin/python", "--no-deps", "-e", "."])
@@ -378,21 +374,21 @@ type PythonModuleBuild {
   The generated files a module needs before it builds. A scope needs each of
   the SDK's members it lists; a user's member is the user's to provide.
   """
-  let requiredGeneratedFiles(source: Directory!, cfg: PyConfig!): [String!]! {
+  let requiredGeneratedFiles(cfg: PyConfig!): [String!]! {
     if (cfg.isScope) {
       cfg.members
         .filter { member =>
-          (member == genDir or member.hasPrefix(clientsDir + "/")) and member.contains("*") == false
+          (member == genDir or member.hasPrefix("clients/")) and member.contains("*") == false
         }
         .map { member => member + "/" + projectCfg }
     } else {
       # A published dagger-io brings its own files, and the SDK files no longer
       # read bindings from src/dagger_gen.py, so nothing generated is required.
-      let vendorPath = vendorPathFor(source, cfg)
+      let vendorPath = vendorPathFor(cfg)
       if (vendorPath == "") {
         [] :: [String!]!
       } else {
-        [vendorPath + "/" + projectCfg, vendorPath + "/" + sdkGenPath]
+        [vendorPath + "/" + projectCfg, vendorPath + "/src/dagger/client/gen.py"]
       }
     }
   }
@@ -400,10 +396,10 @@ type PythonModuleBuild {
   """
   Fail early when the committed generated files are missing.
   """
-  let checkGeneratedFiles(source: Directory!, modName: String!, required: [String!]!): Void {
+  let checkGeneratedFiles(required: [String!]!): Void {
     required.each { rel =>
       if (source.exists(rel, expectedType: ExistsType.REGULAR_TYPE) == false) {
-        raise "module \"" + modName + "\": generated file \"" + rel + "\" is missing; run `dagger generate` and commit the generated files"
+        raise "module \"" + moduleName + "\": generated file \"" + rel + "\" is missing; run `dagger generate` and commit the generated files"
       }
       null
     }
@@ -413,13 +409,13 @@ type PythonModuleBuild {
   """
   Empty when a uv.lock module depends on a published dagger-io instead.
   """
-  let vendorPathFor(source: Directory!, cfg: PyConfig!): String! {
+  let vendorPathFor(cfg: PyConfig!): String! {
     if (cfg.useUv and source.exists(uvLock)) { cfg.vendorPath } else { genDir }
   }
 
-  let packageNameFor(modName: String!, cfg: PyConfig!): String! {
+  let packageNameFor(cfg: PyConfig!): String! {
     let project = if (cfg.projectName == "") {
-      modName.toLower.replaceMatches("[^a-z0-9]+", "-").trim("-")
+      moduleName.toLower.replaceMatches("[^a-z0-9]+", "-").trim("-")
     } else {
       cfg.projectName
     }
@@ -429,11 +425,11 @@ type PythonModuleBuild {
   """
   Prefers the digest-pinned default image when it matches the requested version.
   """
-  let baseImageFor(source: Directory!, cfg: PyConfig!): String! {
+  let baseImageFor(cfg: PyConfig!): String! {
     if (cfg.baseImage != "") {
       cfg.baseImage
     } else {
-      let version = pythonVersionFor(source, cfg)
+      let version = pythonVersionFor(cfg)
       let wanted = "python:" + version + "-slim"
       if (version == "" or defaultBaseImage.hasPrefix(wanted)) {
         defaultBaseImage
@@ -443,7 +439,7 @@ type PythonModuleBuild {
     }
   }
 
-  let pythonVersionFor(source: Directory!, cfg: PyConfig!): String! {
+  let pythonVersionFor(cfg: PyConfig!): String! {
     if (source.exists(".python-version")) {
       source.file(".python-version").contents.trimSpace
     } else {
@@ -466,7 +462,7 @@ type PythonModuleBuild {
     }
   }
 
-  let hasPythonFiles(source: Directory!): Boolean! {
+  let hasPythonFiles: Boolean! {
     source.glob("src/**/*.py").length > 0 or source.glob("*.py").length > 0
   }
 
