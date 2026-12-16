@@ -64,37 +64,34 @@ type PythonModuleBuild {
   of that name would shadow the global `container` that `base` starts from.
   """
   pub installed: Container! {
-    if (source.exists(projectCfg) == false) {
+    if (!source.exists(projectCfg)) {
       raise "module \"" + moduleName + "\" has no " + projectCfg + "; run `dagger generate` and commit the generated files"
-    } else if (hasPythonFiles == false) {
-      raise "no python files found in module source"
-    } else {
-      let cfg = pyConfig
-      checkGeneratedFiles(requiredGeneratedFiles(cfg))
-
-      let baseImage = baseImageFor(cfg)
-      let uvImage = uvImageFor(cfg)
-      # Unique per module source: the uv cache keys some entries on source paths.
-      let contextDirPath = modSourceDirPath + "/" + source.digest
-      let packageName = packageNameFor(cfg)
-
-      let compiled = base(baseImage, uvImage, cfg)
-        .withEnvVariable("UV_COMPILE_BYTECODE", "1")
-        # Bytecode keyed on its source's hash rather than the time uv copied
-        # the source, so the same inputs build the same layer, byte for byte.
-        # Unchecked: the bytecode and its source only change together, in a
-        # new layer, and checking reads and hashes every source on each call.
-        .withEnvVariable("PYC_INVALIDATION_MODE", "UNCHECKED_HASH")
-      let built = dependencies(compiled, cfg)
-        .withWorkdir(join(contextDirPath, subPath))
-        .withMountedDirectory(contextDirPath, withoutVenv)
-        # Last, so the layers above are shared between modules.
-        .withEnvVariable("DAGGER_MODULE", moduleName)
-        .withEnvVariable("DAGGER_DEFAULT_PYTHON_PACKAGE", packageName)
-
-      compileSource(install(built, cfg))
-        .withEnvVariable("DAGGER_MAIN_OBJECT", mainObject)
     }
+    if (source.glob("src/**/*.py").isEmpty and source.glob("*.py").isEmpty) {
+      raise "no python files found in module source"
+    }
+    let cfg = pyConfig
+    checkGeneratedFiles(requiredGeneratedFiles(cfg))
+
+    # Unique per module source: the uv cache keys some entries on source paths.
+    let contextDirPath = modSourceDirPath + "/" + source.digest
+
+    let compiled = base(baseImageFor(cfg), uvImageFor(cfg), cfg)
+      .withEnvVariable("UV_COMPILE_BYTECODE", "1")
+      # Bytecode keyed on its source's hash rather than the time uv copied
+      # the source, so the same inputs build the same layer, byte for byte.
+      # Unchecked: the bytecode and its source only change together, in a
+      # new layer, and checking reads and hashes every source on each call.
+      .withEnvVariable("PYC_INVALIDATION_MODE", "UNCHECKED_HASH")
+    let built = dependencies(compiled, cfg)
+      .withWorkdir(join(contextDirPath, subPath))
+      .withMountedDirectory(contextDirPath, withoutVenv)
+      # Last, so the layers above are shared between modules.
+      .withEnvVariable("DAGGER_MODULE", moduleName)
+      .withEnvVariable("DAGGER_DEFAULT_PYTHON_PACKAGE", packageNameFor(cfg))
+
+    compileSource(install(built, cfg))
+      .withEnvVariable("DAGGER_MAIN_OBJECT", mainObject)
   }
 
   """
@@ -104,17 +101,15 @@ type PythonModuleBuild {
   let mainObject: String! {
     if (naming == null) {
       raise "module \"" + moduleName + "\" is built without the engine's naming of it"
-    } else {
-      let candidates = objectTypes
-      let main = naming.mainObject(candidates: candidates)
-      if (main == null) {
-        raise "module \"" + moduleName + "\": the engine takes none of its object types (" +
-          (if (candidates.length == 0) { "there are none" } else { candidates.join(", ") }) +
-          ") for its main object; name a class decorated with @object_type after the module"
-      } else {
-        main
-      }
     }
+    let candidates = objectTypes
+    let main = naming.mainObject(candidates: candidates)
+    if (main == null) {
+      raise "module \"" + moduleName + "\": the engine takes none of its object types (" +
+        (if (candidates.isEmpty) { "there are none" } else { candidates.join(", ") }) +
+        ") for its main object; name a class decorated with @object_type after the module"
+    }
+    main
   }
 
   """
@@ -183,21 +178,16 @@ type PythonModuleBuild {
       .withEnvVariable("UV_NATIVE_TLS", "1")
       .withEnvVariable("UV_PROJECT_ENVIRONMENT", venvPath)
 
-    let withPip = if (cfg.useUv) {
-      ctr
-    } else {
-      ctr.withMountedCache("/root/.cache/pip", cacheVolume("modpython-pip"))
+    if (!cfg.useUv) {
+      ctr = ctr.withMountedCache("/root/.cache/pip", cacheVolume("modpython-pip"))
     }
-    let withIndex = if (cfg.indexURL == "") {
-      withPip
-    } else {
-      withPip.withEnvVariable("UV_INDEX_URL", cfg.indexURL)
+    if (cfg.indexURL != "") {
+      ctr = ctr.withEnvVariable("UV_INDEX_URL", cfg.indexURL)
     }
-    if (cfg.extraIndexURL == "") {
-      withIndex
-    } else {
-      withIndex.withEnvVariable("UV_EXTRA_INDEX_URL", cfg.extraIndexURL)
+    if (cfg.extraIndexURL != "") {
+      ctr = ctr.withEnvVariable("UV_EXTRA_INDEX_URL", cfg.extraIndexURL)
     }
+    ctr
   }
 
   """
@@ -207,37 +197,36 @@ type PythonModuleBuild {
   on every call into a throwaway mount.
   """
   let dependencies(ctr: Container!, cfg: PyConfig!): Container! {
-    if (cfg.useUv == false) {
+    if (!cfg.useUv) {
       # pip installs a project's dependencies only with the project itself.
-      ctr
-    } else {
-      let inputs = dependencyInputs(cfg)
-      # Unique per input, for the same reason as the source's own path.
-      let inputsPath = modSourceDirPath + "/" + inputs.digest
-      let mounted = ctr
-        .withWorkdir(join(inputsPath, subPath))
-        .withMountedDirectory(inputsPath, inputs)
+      return ctr
+    }
+    let inputs = dependencyInputs(cfg)
+    # Unique per input, for the same reason as the source's own path.
+    let inputsPath = modSourceDirPath + "/" + inputs.digest
+    let mounted = ctr
+      .withWorkdir(join(inputsPath, subPath))
+      .withMountedDirectory(inputsPath, inputs)
 
-      if (source.exists(uvLock)) {
-        # --locked: fail loudly on a stale lockfile instead of re-resolving.
-        # In a scope, sync installs the members the project depends on, which
-        # --no-install-project leaves in.
-        mounted
-          .withExec(["uv", "sync", "--no-dev", "--locked", "--no-editable", "--no-install-project"])
-          .withoutMount(inputsPath)
-          .withEnvVariable("VIRTUAL_ENV", "$UV_PROJECT_ENVIRONMENT", expand: true)
-          .withEnvVariable("PATH", "$VIRTUAL_ENV/bin:$PATH", expand: true)
+    if (source.exists(uvLock)) {
+      # --locked: fail loudly on a stale lockfile instead of re-resolving.
+      # In a scope, sync installs the members the project depends on, which
+      # --no-install-project leaves in.
+      mounted
+        .withExec(["uv", "sync", "--no-dev", "--locked", "--no-editable", "--no-install-project"])
+        .withoutMount(inputsPath)
+        .withEnvVariable("VIRTUAL_ENV", "$UV_PROJECT_ENVIRONMENT", expand: true)
+        .withEnvVariable("PATH", "$VIRTUAL_ENV/bin:$PATH", expand: true)
+    } else {
+      let deps = if (source.exists(pipCompileLock)) {
+        # The lockfile is complete, so skip resolving.
+        ["--no-deps", "-r", pipCompileLock]
       } else {
-        let deps = if (source.exists(pipCompileLock)) {
-          # The lockfile is complete, so skip resolving.
-          ["--no-deps", "-r", pipCompileLock]
-        } else {
-          ["-r", projectCfg]
-        }
-        mounted
-          .withExec(["uv", "pip", "install", "--no-editable"] + localPackages(cfg) + deps)
-          .withoutMount(inputsPath)
+        ["-r", projectCfg]
       }
+      mounted
+        .withExec(["uv", "pip", "install", "--no-editable"] + localPackages(cfg) + deps)
+        .withoutMount(inputsPath)
     }
   }
 
@@ -290,7 +279,7 @@ type PythonModuleBuild {
   whole context where the install may read any file.
   """
   let dependencyInputs(cfg: PyConfig!): Directory! {
-    if (cfg.inputs.filter { path => path == "." }.length > 0) {
+    if (cfg.inputs.contains(".")) {
       withoutVenv
     } else {
       filesOf(
@@ -314,11 +303,8 @@ type PythonModuleBuild {
     let files = dir
       .filter(include: include, exclude: exclude)
       .glob("**")
-      .filter { path => path.hasSuffix("/") == false }
-    let parents = files.map { path => parentDir(path) }.reduce([] :: [String!]!) { seen, parent =>
-      if (seen.filter { other => other == parent }.length > 0) { seen } else { seen + [parent] }
-    }
-    parents.reduce(directory) { tree, parent =>
+      .reject { path => path.hasSuffix("/") }
+    files.map { path => parentDir(path) }.uniq.reduce(directory) { tree, parent =>
       tree.withFiles(parent, files.filter { path => parentDir(path) == parent }.map { path => dir.file(path) })
     }
   }
@@ -371,7 +357,7 @@ type PythonModuleBuild {
     if (cfg.isScope) {
       cfg.members
         .filter { member =>
-          (member == genDir or member.hasPrefix("clients/")) and member.contains("*") == false
+          (member == genDir or member.hasPrefix("clients/")) and !member.contains("*")
         }
         .map { member => member + "/" + projectCfg }
     } else {
@@ -390,11 +376,9 @@ type PythonModuleBuild {
   Fail early when the committed generated files are missing.
   """
   let checkGeneratedFiles(required: [String!]!): Void {
-    required.each { rel =>
-      if (source.exists(rel, expectedType: ExistsType.REGULAR_TYPE) == false) {
-        raise "module \"" + moduleName + "\": generated file \"" + rel + "\" is missing; run `dagger generate` and commit the generated files"
-      }
-      null
+    let missing = required.find { rel => !source.exists(rel, expectedType: ExistsType.REGULAR_TYPE) }
+    if (missing != null) {
+      raise "module \"" + moduleName + "\": generated file \"" + missing + "\" is missing; run `dagger generate` and commit the generated files"
     }
     null
   }
@@ -455,10 +439,6 @@ type PythonModuleBuild {
     }
   }
 
-  let hasPythonFiles: Boolean! {
-    source.glob("src/**/*.py").length > 0 or source.glob("*.py").length > 0
-  }
-
   """
   A virtualenv left in the module by the host must not reach the build.
   """
@@ -479,14 +459,14 @@ type PythonModuleBuild {
   }
 
   let parentDir(path: String!): String! {
+    # Path(path).parent is about five times slower, and filesOf asks once per
+    # file and directory.
     let parts = path.split("/")
     if (parts.length == 1) { "." } else { parts.takeFirst(parts.length - 1).join("/") }
   }
 
   let imageTag(ref: String!): String! {
-    let named = ref.split("@").takeFirst(1).join("")
-    let parts = named.split(":")
-    if (parts.length < 2) { "" } else { parts.takeLast(1).join("") }
+    ref.match("^[^@]*:([^@]*)").captures[0] ?? ""
   }
 }
 
