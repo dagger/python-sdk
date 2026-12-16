@@ -40,7 +40,12 @@ type PythonSdkRuntime {
   Generation checks the file it writes with it.
   """
   pub scopeMembers(pyproject: File!): [String!]! {
-    PythonModuleBuild().scopeMembers(pyproject)
+    PythonModuleBuild(
+      contextDir: directory.withFile("pyproject.toml", pyproject),
+      subPath: ".",
+      moduleName: "",
+      naming: null,
+    ).members
   }
 
   let buildOf(modSource: ModuleSource!, naming: ModuleNaming!): PythonModuleBuild! {
