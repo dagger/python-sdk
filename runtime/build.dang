@@ -1,9 +1,8 @@
 """
 The container a Python module runs in, built from its committed files.
-The runtime module, the generated static entrypoint and the shared entrypoint
-under entrypoint/ all share this build; the two entrypoints carry a copy with
-the block below inlined, because inside an entrypoint the current module is
-the module it serves.
+The runtime module and the generated static entrypoint share this build; the
+entrypoint carries a copy with the block below replaced, because inside an
+entrypoint the current module is the module it serves.
 """
 type PythonModuleBuild {
   """
@@ -22,14 +21,6 @@ type PythonModuleBuild {
   How the engine names the module, which says which class is its main object.
   """
   pub naming: ModuleNaming
-
-  new(contextDir: Directory! = directory, subPath: String! = ".", moduleName: String! = "", naming: ModuleNaming = null) {
-    self.contextDir = contextDir
-    self.subPath = subPath
-    self.moduleName = moduleName
-    self.naming = naming
-    self
-  }
 
   let modSourceDirPath: String! = "/src"
   let venvPath: String! = "/opt/venv"
@@ -57,6 +48,12 @@ type PythonModuleBuild {
   }
 
   let workspaceReader: String! { currentModule.source.file("workspace_reader.py").contents }
+
+  """
+  The workspace members of the scope, read as the build does. Only the
+  runtime module is asked for them, so a generated entrypoint has no copy.
+  """
+  pub members: [String!]! { pyConfig.members }
   #</externals>
 
   """
@@ -76,7 +73,7 @@ type PythonModuleBuild {
     } else if (hasPythonFiles(source) == false) {
       raise "no python files found in module source"
     } else {
-      let cfg = pyConfig(contextDir, subPath)
+      let cfg = pyConfig
       checkGeneratedFiles(source, moduleName, requiredGeneratedFiles(source, cfg))
 
       let baseImage = baseImageFor(source, cfg)
@@ -160,13 +157,6 @@ type PythonModuleBuild {
     "            found.add(node.name)",
     "print('\\n'.join(sorted(found)))",
   ].join("\n")
-
-  """
-  The workspace members of a scope's pyproject.toml, read as the build does.
-  """
-  pub scopeMembers(pyproject: File!): [String!]! {
-    pyConfig(directory.withFile(projectCfg, pyproject), ".").members
-  }
 
   let base(baseImage: String!, uvImage: String!, cfg: PyConfig!): Container! {
     let uvBins = container.from(uvImage).rootfs
@@ -353,26 +343,26 @@ type PythonModuleBuild {
 
   """
   The workspace as TOML defines it, read by tomllib in the pinned default
-  image from the module at `sub` in `dir`: `member\t<path>` for each member,
+  image from the module at subPath in contextDir: `member\t<path>` for each member,
   then `local\t./<dir>` for each member directory to install, then
-  `input\t<path>` for each file and directory of `dir` that the dependency
+  `input\t<path>` for each file and directory of the context that the dependency
   install reads, or `input\t.` where it may read any file. The members are
   globs over directories, and each member's dependencies are in its own
   file, so one pass reads them all. Only the files that can name a member,
   a path or a setting go in, so the read is cached until one of them
   changes. A file that does not read is named.
   """
-  let workspaceRead(dir: Directory!, sub: String!): [String!]! {
+  let workspaceRead: [String!]! {
     let lines = container
       .from(defaultBaseImage)
       .withMountedDirectory("/scope", filesOf(
-        dir,
+        contextDir,
         include: ["**/" + projectCfg, "**/uv.toml", "**/.python-version", "**/" + pipCompileLock],
         # No member lives in these, and a virtualenv alone holds hundreds of
         # pyproject.toml files that would reach the read and its cache key.
         exclude: ["**/.venv", "**/__pycache__", "**/node_modules", "**/.git"],
       ))
-      .withExec(["python", "-c", workspaceReader, "/scope", sub, genDir])
+      .withExec(["python", "-c", workspaceReader, "/scope", subPath, genDir])
       .stdout
       .split("\n")
       .filter { line => line != "" }
@@ -516,8 +506,8 @@ type PythonModuleBuild {
   another type than the one the templates and `mod config set` write reads
   as unset.
   """
-  let pyConfig(dir: Directory!, sub: String!): PyConfig! {
-    let workspace = workspaceRead(dir, sub)
+  let pyConfig: PyConfig! {
+    let workspace = workspaceRead
     PyConfig(
       projectName: setting(workspace, "projectName"),
       requiresPython: setting(workspace, "requiresPython"),
@@ -578,35 +568,6 @@ type PyConfig {
   pub inputs: [String!]!
   pub indexURL: String!
   pub extraIndexURL: String!
-
-  new(
-    projectName: String! = "",
-    requiresPython: String! = "",
-    baseImage: String! = "",
-    useUv: Boolean! = true,
-    uvVersion: String! = "",
-    vendorPath: String! = "",
-    dependsOnCore: Boolean! = false,
-    members: [String!]! = [],
-    locals: [String!]! = [],
-    inputs: [String!]! = [],
-    indexURL: String! = "",
-    extraIndexURL: String! = "",
-  ) {
-    self.projectName = projectName
-    self.requiresPython = requiresPython
-    self.baseImage = baseImage
-    self.useUv = useUv
-    self.uvVersion = uvVersion
-    self.vendorPath = vendorPath
-    self.dependsOnCore = dependsOnCore
-    self.members = members
-    self.locals = locals
-    self.inputs = inputs
-    self.indexURL = indexURL
-    self.extraIndexURL = extraIndexURL
-    self
-  }
 
   """
   Whether the module is a scope of the unified layout, whose SDK files are
