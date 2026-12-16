@@ -2543,6 +2543,7 @@ type E2e {
       .withExec(["python", "-c", "import sys, zipfile; print(*zipfile.ZipFile(sys.argv[1]).namelist(), sep='\\n')", "/dist/" + io])
       .stdout
     assertContainsNone(ioFiles, [globalPackage, legacyBindingsPath.trimPrefix("sdk/src/")])
+    assertContains(ioFiles, "dagger/client/stream_pb2.pyi", "dagger-io does not carry the type stubs of its protocol modules")
     pythonSdk.libraries.check(dist)
   }
 
