@@ -286,7 +286,7 @@ type PythonModuleBuild {
   }
 
   """
-  The files the dependency install reads, as workspaceRead names them; the
+  The files the dependency install reads, as pyConfig names them; the
   whole context where the install may read any file.
   """
   let dependencyInputs(cfg: PyConfig!): Directory! {
@@ -339,17 +339,16 @@ type PythonModuleBuild {
 
   """
   The workspace as TOML defines it, read by tomllib in the pinned default
-  image from the module at subPath in contextDir: `member\t<path>` for each member,
-  then `local\t./<dir>` for each member directory to install, then
-  `input\t<path>` for each file and directory of the context that the dependency
-  install reads, or `input\t.` where it may read any file. The members are
+  image, because the file is the user's content: quoting, dotted keys and
+  multi-line strings are theirs. A key of another type than the one the
+  templates and `mod config set` write reads as unset. The members are
   globs over directories, and each member's dependencies are in its own
   file, so one pass reads them all. Only the files that can name a member,
   a path or a setting go in, so the read is cached until one of them
   changes. A file that does not read is named.
   """
-  let workspaceRead: [String!]! {
-    let lines = container
+  let pyConfig: PyConfig! {
+    let read = JSON.decode(container
       .from(defaultBaseImage)
       .withMountedDirectory("/scope", filesOf(
         contextDir,
@@ -359,15 +358,9 @@ type PythonModuleBuild {
         exclude: ["**/.venv", "**/__pycache__", "**/node_modules", "**/.git"],
       ))
       .withExec(["python", "-c", workspaceReader, "/scope", subPath, genDir])
-      .stdout
-      .split("\n")
-      .filter { line => line != "" }
-    let errors = lines.filter { line => line.hasPrefix("error\t") }
-    if (errors.length > 0) {
-      raise errors.map { line => line.trimPrefix("error\t") }.join("; ")
-    } else {
-      lines
-    }
+      .stdout) :: {{error: String, config: PyConfig}}
+    let config = read.config
+    if (config == null) { raise read.error ?? "" } else { config }
   }
 
   """
@@ -495,40 +488,6 @@ type PythonModuleBuild {
     let parts = named.split(":")
     if (parts.length < 2) { "" } else { parts.takeLast(1).join("") }
   }
-
-  """
-  Read with a TOML parser in workspaceRead, because the file is the user's
-  content: quoting, dotted keys and multi-line strings are theirs. A key of
-  another type than the one the templates and `mod config set` write reads
-  as unset.
-  """
-  let pyConfig: PyConfig! {
-    let workspace = workspaceRead
-    PyConfig(
-      projectName: setting(workspace, "projectName"),
-      requiresPython: setting(workspace, "requiresPython"),
-      baseImage: setting(workspace, "baseImage"),
-      useUv: setting(workspace, "useUv") == "true",
-      uvVersion: setting(workspace, "uvVersion"),
-      vendorPath: setting(workspace, "vendorPath"),
-      dependsOnCore: setting(workspace, "dependsOnCore") == "true",
-      members: readLines(workspace, "member"),
-      locals: readLines(workspace, "local"),
-      inputs: readLines(workspace, "input"),
-      indexURL: setting(workspace, "indexURL"),
-      extraIndexURL: setting(workspace, "extraIndexURL"),
-    )
-  }
-
-  let readLines(workspace: [String!]!, kind: String!): [String!]! {
-    workspace
-      .filter { line => line.hasPrefix(kind + "\t") }
-      .map { line => line.trimPrefix(kind + "\t") }
-  }
-
-  let setting(workspace: [String!]!, key: String!): String! {
-    readLines(workspace, "setting\t" + key).join("")
-  }
 }
 
 """
@@ -543,9 +502,11 @@ type PyConfig {
   pub vendorPath: String!
 
   """
-  Whether the project depends on core by name, as every generated scope does.
+  Whether the module is a scope of the unified layout, whose SDK files are
+  the workspace member sdk/ or a published library, rather than a library
+  vendored by path.
   """
-  pub dependsOnCore: Boolean!
+  pub isScope: Boolean!
 
   """
   The `[tool.uv.workspace] members` of a scope; empty in the layout before.
@@ -564,13 +525,4 @@ type PyConfig {
   pub inputs: [String!]!
   pub indexURL: String!
   pub extraIndexURL: String!
-
-  """
-  Whether the module is a scope of the unified layout, whose SDK files are
-  the workspace member sdk/ or a published library, rather than a library
-  vendored by path.
-  """
-  pub isScope: Boolean! {
-    dependsOnCore or members.filter { member => member == "sdk" }.length > 0
-  }
 }
