@@ -62,13 +62,13 @@ TYPE_DEF_CASES = {
 FUNCTION_CASES = {
     "description": lambda api: func(api).with_description("doc"),
     "cache_never": lambda api: func(api).with_cache_policy(
-        "Never" if api is _api else Policy.Never
+        "NEVER" if api is _api else Policy.NEVER
     ),
     "cache_session": lambda api: func(api).with_cache_policy(
-        "PerSession" if api is _api else Policy.PerSession
+        "PER_SESSION" if api is _api else Policy.PER_SESSION
     ),
     "cache_ttl": lambda api: func(api).with_cache_policy(
-        "Default" if api is _api else Policy.Default, time_to_live="5m"
+        "DEFAULT" if api is _api else Policy.DEFAULT, time_to_live="5m"
     ),
     "deprecated": lambda api: func(api).with_deprecated(reason="old"),
     "markers": lambda api: (

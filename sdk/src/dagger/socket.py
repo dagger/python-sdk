@@ -203,7 +203,7 @@ async def listen(listener: _Object) -> SocketServer:
 
     Example::
 
-        listener = core().socket_listener()
+        listener = await core().socket_listener()
         async with await socket.listen(listener) as server:
             async with anyio.create_task_group() as group:
                 group.start_soon(server.serve, handle_request)

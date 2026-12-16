@@ -79,12 +79,13 @@ async def session(monkeypatch: pytest.MonkeyPatch):
 class _ListenerSession:
     def __init__(self):
         self.created = 0
+        self.reverse_server = AsyncMock()
 
     async def execute(self, query: str):
         if "socketListener" in query:
             self.created += 1
             await anyio.lowlevel.checkpoint()
-            return {"socketListener": {"id": f"listener-{self.created}"}}
+            return {"socketListener": f"listener-{self.created}"}
         assert 'node(id: "listener-1")' in query
         if "socket {" in query:
             return {"node": {"socket": {"id": "socket-1"}}}
@@ -101,12 +102,20 @@ class _ListenerConnection(BaseConnection):
 
 async def test_listener_identity():
     conn = _ListenerConnection()
-    listener = Client(Context(conn=conn)).socket_listener()
+    client = Client(Context(conn=conn))
+    listener = await client.socket_listener()
+    assert conn.session.created == 1
     sock = listener.socket()
-    assert conn.session.created == 0
     ids = await asyncio.gather(sock.id(), listener.id(), listener.socket().id())
     assert ids == ["socket-1", "listener-1", "socket-1"]
+    await socket.listen(listener)
+    conn.session.reverse_server.listen.assert_awaited_once_with(
+        conn.session, "listener-1"
+    )
     assert conn.session.created == 1
+
+    await client.socket_listener()
+    assert conn.session.created == 2
 
 
 async def test_listen_takes_only_a_listener():
