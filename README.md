@@ -124,10 +124,9 @@ for and announces:
   announces nothing: it gets the session's version.
 - The global client, the dependency clients and a generated `clients/core` are
   read from the running engine in that release's view. An engine older than the
-  release serves its own view instead: when its core differs from the published
-  one, generation refuses a client (see "Published libraries"), and otherwise
-  the first call to a function it lacks fails. A module that keeps a runtime of
-  its own uses the version its manifest declares.
+  release serves its own view instead: the first call to a function it lacks
+  fails. A module that keeps a runtime of its own uses the version its
+  manifest declares.
 - Generation also writes it to `sdk/entrypoint/dang.toml`, beside the generated
   entrypoint; see "The Dagger version of a generated entrypoint".
 
@@ -166,9 +165,8 @@ The libraries are generated into the scope as before instead:
   scope at its next `dagger generate`.
 
 Generation stops, and gives the line that sets `generateLibraries`, when PyPI
-does not serve the libraries of the release, when the engine serves another
-core than the published one to a scope with a client, and, before it writes
-anything, when the scope's Python floor rules out the published `dagger-io`.
+does not serve the libraries of the release and, before it writes anything,
+when the scope's Python floor rules out the published `dagger-io`.
 
 ### Moving an existing scope
 

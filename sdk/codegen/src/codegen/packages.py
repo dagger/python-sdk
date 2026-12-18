@@ -367,21 +367,14 @@ def _client_init(
     references |= {f.parent_name: f.label for f in contributed}
 
     yield _HEADER.rstrip() % _aliased(
-        "Session", "Target", "check_core", "client_root", "client_select"
+        "Session", "Target", "client_root", "client_select"
     )
-    yield f"from {NAMESPACE}.{partition.CORE} import CORE_DIGEST as _installed_core"
-    yield ""
-    yield "from ._target import CORE_DIGEST, NAME, PIN, REF"
-    yield ""
-    # Before any core symbol is imported: a stale core that dropped one would
-    # otherwise raise a plain ImportError, and the message to regenerate would
-    # never be seen.
-    yield "_check_core(NAME, CORE_DIGEST, _installed_core)"
+    yield "from ._target import NAME, PIN, REF"
     # A client whose types name nothing of core has no block: an empty one
     # is a syntax error.
     if imports := _core_imports(ctx, module, references):
         yield ""
-        yield f"from {NAMESPACE}.{partition.CORE} import (  # noqa: E402"
+        yield f"from {NAMESPACE}.{partition.CORE} import ("
         yield from (indent(f"{name},") for name in imports)
         yield ")"
     # Private like the helpers: a client type named TARGET would otherwise
@@ -451,8 +444,6 @@ def client_package(  # noqa: PLR0913
     partition.check_attribution(schema)
     module, package = _find_module(schema, name)
     # The client's schema holds core, so the digest it must match is known.
-    # A given one that differs would bless a client generated against other
-    # core types, which is the skew that check_core is there to catch.
     expected = partition.core_digest(
         schema, legacy_sdk_compat=legacy_sdk_compat(schema_version)
     )
