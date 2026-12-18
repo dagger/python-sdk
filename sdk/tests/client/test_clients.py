@@ -1,7 +1,6 @@
 """The SDK side of a generated client: its session, its target, its load."""
 
 import gc
-import logging
 import threading
 import time
 import weakref
@@ -21,11 +20,9 @@ from dagger._exceptions import (
 from dagger.client import (
     Session,
     Target,
-    check_core,
     client_root,
     client_select,
     default_session,
-    registering_types,
 )
 from dagger.client._core import Arg, Context
 from dagger.client._session import BaseConnection, as_session
@@ -490,68 +487,6 @@ async def test_phrase_inside_a_message_stays_a_query_error():
         await glow(session=s).output()
 
     assert info.value is error
-
-
-def test_check_core_accepts_a_matching_digest():
-    check_core("glow", "sha256:aa", "sha256:aa")
-
-
-def test_check_core_refuses_a_stale_client():
-    with pytest.raises(StaleClientError, match="dagger generate") as info:
-        check_core("glow", "sha256:aa", "sha256:bb")
-
-    assert isinstance(info.value, ImportError)
-    assert isinstance(info.value, dagger.StaleClientError)
-    assert "glow" in str(info.value)
-    assert "sha256:aa" in str(info.value)
-    assert "sha256:bb" in str(info.value)
-
-
-def test_check_core_warns_while_registering(caplog: pytest.LogCaptureFixture):
-    with caplog.at_level(logging.WARNING), registering_types():
-        check_core("glow", "sha256:aa", "sha256:bb")
-
-    assert len(caplog.records) == 1
-    assert "sha256:aa" in caplog.text
-    assert "sha256:bb" in caplog.text
-    assert "dagger generate" in caplog.text
-
-
-def test_registering_ends_with_its_block():
-    with registering_types():
-        pass
-
-    with pytest.raises(StaleClientError):
-        check_core("glow", "sha256:aa", "sha256:bb")
-
-
-async def test_registering_ends_for_tasks_started_inside_it():
-    started, left = anyio.Event(), anyio.Event()
-
-    async def child():
-        started.set()
-        await left.wait()
-        with pytest.raises(StaleClientError):
-            check_core("glow", "sha256:aa", "sha256:bb")
-
-    async with anyio.create_task_group() as tg:
-        with registering_types():
-            tg.start_soon(child)
-            await started.wait()
-        left.set()
-
-
-def test_registering_covers_threads_started_inside_it(
-    caplog: pytest.LogCaptureFixture,
-):
-    with caplog.at_level(logging.WARNING), registering_types():
-        thread = threading.Thread(
-            target=check_core, args=("glow", "sha256:aa", "sha256:bb")
-        )
-        thread.start()
-        thread.join()
-
-    assert "sha256:bb" in caplog.text
 
 
 async def test_session_close_forgets_what_was_loaded():

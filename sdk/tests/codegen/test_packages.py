@@ -115,7 +115,6 @@ def test_core_entry_point():
     assert files["py.typed"] == ""
     assert "def core(*, session: _Session | None = None) -> Query:" in code
     assert "return _client_root(Query, None, None, [], session=session)" in code
-    assert "check_core" not in code.replace("check_core as _check_core", "")
     assert f'CORE_DIGEST = "{core_digest(schema)}"' in code
     assert '"CORE_DIGEST",' in code
     assert '"core",' in code
@@ -201,33 +200,11 @@ def test_client_imports_the_core_types_it_names():
     assert "File" not in imports.values()
     assert "Glow" not in imports.values()
     assert _imports(code, "._target") == {
-        "CORE_DIGEST": "CORE_DIGEST",
         "NAME": "NAME",
         "PIN": "PIN",
         "REF": "REF",
     }
     assert "\n_TARGET = _Target(name=NAME, ref=REF, pin=PIN)\n" in code
-
-
-def test_client_checks_core_before_importing_its_symbols():
-    # A stale core that dropped a symbol must fail on check_core, with its
-    # "run dagger generate" message, not on a plain ImportError before it.
-    code = _linter(_LINTER, _GLOW)
-
-    statements = [ast.unparse(node) for node in ast.parse(code).body]
-    digest = statements.index(
-        "from dagger_clients.core import CORE_DIGEST as _installed_core"
-    )
-    check = statements.index("_check_core(NAME, CORE_DIGEST, _installed_core)")
-    symbols = [
-        i
-        for i, statement in enumerate(statements)
-        if statement.startswith("from dagger_clients.core import")
-        and "CORE_DIGEST" not in statement
-    ]
-    assert digest < check
-    assert symbols
-    assert all(check < i for i in symbols)
 
 
 def test_client_entry_function():
@@ -466,8 +443,6 @@ def test_target_with_a_pin_and_a_given_core_digest():
 
 @pytest.mark.parametrize("given", ["", "sha256:other"])
 def test_client_refuses_a_core_digest_that_is_not_its_schema_core(given: str):
-    # Otherwise check_core would bless a client generated against other core
-    # types, which is the version skew it is there to catch.
     schema = _schema(_GLOW)
 
     with pytest.raises(ClientError, match=f'"{given}".*{core_digest(schema)}'):
@@ -499,9 +474,6 @@ class _Runtime:
         def __init__(self, **kwargs) -> None:
             self.kwargs = kwargs
 
-    def check_core(self, name: str, wanted: str, installed: str) -> None:
-        assert wanted == installed, name
-
     def client_root(self, cls, target, name, args, *, session=None):
         self.rooted.append((cls, target, name, args))
         return cls(Context())
@@ -515,7 +487,7 @@ class _Runtime:
 def runtime(monkeypatch):
     """Load generated packages against a fake runtime; returns the loader."""
     fake = _Runtime()
-    for name in ("Session", "Target", "check_core", "client_root", "client_select"):
+    for name in ("Session", "Target", "client_root", "client_select"):
         monkeypatch.setattr(dagger.client, name, getattr(fake, name), raising=False)
     namespace = types.ModuleType("dagger_clients")
     monkeypatch.setitem(sys.modules, "dagger_clients", namespace)
