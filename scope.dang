@@ -82,7 +82,7 @@ type Scope {
     }
     let withCore = if (published) {
       checkFloor
-      checkPublished(members)
+      checkPublished
       # An empty clients/ is left on the host unless it goes with core.
       let coreOnly = members.length == 0 and existing.exists(clientsDirName + "/" + coreDirName) and
         ws.directory(memberPath(clientsDirName)).entries.join(" ") == coreDirName + "/"
@@ -682,18 +682,10 @@ type Scope {
   }
 
   """
-  Refuse libraries PyPI does not serve, and clients generated from this
-  engine's core when the published core was generated from another.
+  Refuse libraries PyPI does not serve.
   """
-  let checkPublished(members: [ClientMember!]!): Void {
-    let want = coreDigest
-    if (members.length > 0) {
-      let served = digestOf(coreSource)
-      if (served != want) {
-        raise "engine " + version + " serves another core (" + served + ") to " + path + " than " + pin(coreDistribution) +
-          " holds (" + want + "). Generate with engine " + Releases().canonical(view) + ", or " + generateRemedy
-      }
-    }
+  let checkPublished: Void {
+    publishedLibraries
     null
   }
 
@@ -702,11 +694,7 @@ type Scope {
   the two can never disagree.
   """
   let coreDigest: String! {
-    digestOf(if (published) { publishedLibraries } else { coreSource })
-  }
-
-  let digestOf(source: Directory!): String! {
-    let m = source.file("dagger_clients/" + coreDirName + "/__init__.py").contents
+    let m = coreSource.file("dagger_clients/" + coreDirName + "/__init__.py").contents
       .match("(?m)^CORE_DIGEST = \"([^\"]*)\"")
     if (m == null) {
       raise "the generated core carries no CORE_DIGEST"
