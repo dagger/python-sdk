@@ -32,7 +32,7 @@ type PythonSdk {
   pub legacyRuntime: Boolean! = false
 
   """
-  The engine release to generate for, from v1.0.0-beta.26 to the release
+  The engine release to generate for, from v1.0.0 to the release
   this SDK targets; empty generates for the targeted release.
   """
   pub targetVersion: String! = ""
@@ -521,7 +521,7 @@ type PythonSdk {
   generated entrypoint hands the build the engine's ModuleNaming, which the
   view of an older release does not serve.
   """
-  let targetFloor: String! = "v1.0.0-beta.26"
+  let targetFloor: String! = "v1.0.0"
 
   """
   The engine release this SDK release targets: the one it generates for,
