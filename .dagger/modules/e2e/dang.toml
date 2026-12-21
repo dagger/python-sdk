@@ -1,0 +1,18 @@
+dang = "2.5"
+
+[imports]
+
+[imports.Dagger]
+dagger = "v1.0.0-beta.34"
+
+[imports.Dagger.modules]
+
+[imports.Dagger.modules.pytest]
+pin = "8836aab1dc2278078c7ef7464f79d3d343da6f20"
+source = "github.com/dagger/python/pytest@8836aab1dc2278078c7ef7464f79d3d343da6f20"
+
+[imports.Dagger.modules.python-sdk]
+source = "../../.."
+
+[imports.Dagger.modules.python-sdk-runtime]
+source = "../../../runtime"
