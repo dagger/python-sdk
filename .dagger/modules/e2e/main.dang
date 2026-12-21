@@ -1896,10 +1896,9 @@ type E2e {
       assert(pythonSdk.targetRefusal("module \"m\"", setting) == "", "the targeted release was refused as \"" + setting + "\": " + pythonSdk.targetRefusal("module \"m\"", setting))
     }
 
-    # The target is a v1.0.0 prerelease below beta.100. Identifiers compare as
-    # numbers, so beta.100 is later than it and beta.9 is below the floor,
-    # where text order would say the opposite.
-    let later = [target + ".1", target.split("-")[0] ?? "", "v1.0.0-beta.100", "1.0.0-beta.100", "v1.0.0-beta.100+0123abcd"]
+    # Identifiers compare as numbers, so beta.9 is below the floor, where text
+    # order would say the opposite.
+    let later = ["v1.0.1", "1.0.1", "v1.0.1+0123abcd", "v1.1.0"]
     later.each { setting =>
       let said = pythonSdk.targetRefusal("module \"m\"", setting)
       assertContains(said, "pins targetVersion " + pythonSdk.targetVersionOf(setting) + ", which is later than " + target, "targetVersion " + setting + " was not refused as later than the targeted release: " + said)
@@ -1930,7 +1929,7 @@ type E2e {
     let ran = cli(initialized, ["-m", path, "call", "container", "file", "--path", "/etc/alpine-release", "contents"]).stdout
     assert(ran.trimSpace != "", "the module did not run")
 
-    let later = target + ".1"
+    let later = "v1.0.1"
     let refused = playground(ws)
       .withExec(["dagger", "module", "init", "python", "--auto-apply", "--name", "target-cli-later", "--path", ".dagger/modules/target-cli-later", "--target-version", later], experimentalPrivilegedNesting: true, expect: ReturnType.FAILURE)
       .stderr
@@ -2192,10 +2191,10 @@ type E2e {
     assertPublishedTree(own, tomlGenerateModulePath)
     assertContains(cli(playground(own), ["-m", tomlGenerateModulePath, "call", "hello"]).stdout, "hello", "the module did not run on its own runtime")
 
-    let refused = publishedOnOwnRuntime(ws, "v1.0.0-beta.9999").directory("/" + tomlGenerateModulePath).digest rescue {
+    let refused = publishedOnOwnRuntime(ws, "v1.0.1").directory("/" + tomlGenerateModulePath).digest rescue {
       err: Error! => err.message
     }
-    assertContains(refused, "declares engineVersion v1.0.0-beta.9999, which is later than " + target, "a runtime on a release this SDK does not generate for was generated: " + refused)
+    assertContains(refused, "declares engineVersion v1.0.1, which is later than " + target, "a runtime on a release this SDK does not generate for was generated: " + refused)
 
     let scope = outputRoot + "/published-runtime"
     let fresh = pythonSdk(generateLibraries: false, legacyRuntime: true).generateScope(ws.withNewDirectory("/" + scope, directory).withWorkdir(scope), isModule: true, name: "published-runtime", clients: []).withWorkdir(".")
