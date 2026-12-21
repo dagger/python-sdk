@@ -394,13 +394,13 @@ type E2e {
     let nestedToml = written.replace("\"clients/core\"]", "\"clients/core\", [\"clients/unowned\"]]")
     assert(nestedToml != written, "generation wrote no members array to nest into")
     let runtimeRead = pythonSdkRuntime.scopeMembers(directory.withNewFile("pyproject.toml", nestedToml).file("pyproject.toml")) rescue {
-      err: Error => ["refused"]
+      err: Error! => ["refused"]
     }
     assert(runtimeRead == ["refused"], "the runtime read a nested members array as " + runtimeRead.join(", "))
     let nested = pythonSdk
       .generateScope(currentWs.withNewFile(pyprojectPath, nestedToml).withWorkdir(tomlGenerateModulePath), isModule: true, name: "toml-generate-app", clients: [])
       .cwd rescue {
-        err: Error => err.message
+        err: Error! => err.message
       }
     assertContainsAll(nested, ["the module runtime cannot read: members is not an array of strings", "Write members as an array of strings, not a nested array", "then run dagger generate again"])
     # The members it lists are fine; naming them would point away from the cause.
@@ -530,7 +530,7 @@ type E2e {
       .generateScope(scoped, isModule: true, name: "toml-generate-app", clients: [ws.moduleSource("/" + staleEntrypointPath)])
       .file("/" + tomlGenerateModulePath + "/clients/stale-entrypoint-target/pyproject.toml")
       .contents rescue {
-        err: Error => err.message
+        err: Error! => err.message
       }
     assertContainsAll(stale, [
       "the client \"stale-entrypoint-target\" cannot be loaded",
@@ -542,7 +542,7 @@ type E2e {
       .generateScope(scoped, isModule: true, name: "toml-generate-app", clients: [ws.moduleSource("/" + otherRefusalPath)])
       .file("/" + tomlGenerateModulePath + "/clients/other-refusal-target/pyproject.toml")
       .contents rescue {
-        err: Error => err.message
+        err: Error! => err.message
       }
     assertContains(other, "generated file \"src/dagger_gen.py\" is missing; run `dagger generate` and commit the generated files", "another refusal did not pass through: " + other)
     assertNotContains(other, "cannot be loaded", "another refusal was rewritten: " + other)
@@ -730,22 +730,22 @@ type E2e {
     let manifestPath = "/" + tomlGenerateModulePath + "/dagger-module.toml"
     let head = "name = \"toml-generate-app\"\n"
     let caching = manifestOf(ws.withNewFile(manifestPath, head + "disableDefaultFunctionCaching = true\n")) rescue {
-      err: Error => err.message
+      err: Error! => err.message
     }
     assertContainsAll(caching, ["dagger-module.toml sets disableDefaultFunctionCaching", "pass cache="])
     let codegen = manifestOf(ws.withNewFile(manifestPath, head + "\n[codegen]\nautomaticGitignore = true\n")) rescue {
-      err: Error => err.message
+      err: Error! => err.message
     }
     assertContainsAll(codegen, ["dagger-module.toml has a [codegen] table", "remove the table"])
 
     let jsonPath = "/" + generateModulePath + "/dagger.json"
     let jsonHead = "{\"name\": \"generate-app\", \"engineVersion\": \"v0.20.8\", \"sdk\": {\"source\": \"python\"}"
     let jsonCaching = legacyManifestOf(ws.withNewFile(jsonPath, jsonHead + ", \"disableDefaultFunctionCaching\": true}")) rescue {
-      err: Error => err.message
+      err: Error! => err.message
     }
     assertContainsAll(jsonCaching, ["dagger.json sets disableDefaultFunctionCaching", "pass cache="])
     let jsonCodegen = legacyManifestOf(ws.withNewFile(jsonPath, jsonHead + ", \"codegen\": {\"automaticGitignore\": true}}")) rescue {
-      err: Error => err.message
+      err: Error! => err.message
     }
     assertContainsAll(jsonCodegen, ["dagger.json has a [codegen] table", "remove the table"])
 
@@ -794,7 +794,7 @@ type E2e {
         isModule: true, name: "toml-generate-app", clients: [legacy],
       )
       .cwd rescue {
-        err: Error => err.message
+        err: Error! => err.message
       }
     assertContainsAll(generated, [
       "the client \"legacy-dep\" loads /" + legacyClientDepPath,
@@ -962,7 +962,7 @@ type E2e {
       .withNewFile("/" + scope + "/clients/core/mine.txt", "mine\n")
       .withWorkdir(scope)
     let overCorrupted = pythonSdk.generateScope(corrupted, isModule: false, name: "user-content", clients: []).cwd rescue {
-      err: Error => err.message
+      err: Error! => err.message
     }
     assertContainsAll(overCorrupted, ["clients/core/ exists in", "is not a generated core; move it away"])
 
@@ -973,7 +973,7 @@ type E2e {
       .withNewFile("/" + scope + "/sdk/src/dagger/client/gen.py", "# written by hand\n")
       .withWorkdir(scope)
     let overSdk = pythonSdk.generateScope(vendored, isModule: false, name: "user-content", clients: []).cwd rescue {
-      err: Error => err.message
+      err: Error! => err.message
     }
     assertContainsAll(overSdk, ["sdk/ exists", "was not written by dagger generate", "move or rename it"])
     # Nor is a file written by hand where the entrypoint goes, or one that
@@ -987,7 +987,7 @@ type E2e {
       ignoring.withNewFile(own + "notes.secret", "mine\n"),
     ].each { squatting =>
       let over = publishedSdk.generateScope(squatting.withWorkdir(scope), isModule: true, name: "user-content", clients: []).cwd rescue {
-        err: Error => err.message
+        err: Error! => err.message
       }
       assertContains(over, "was not written by dagger generate", "a hand-written file in sdk/ was replaced: " + squatting.directory(own).glob("**").join(" "))
     }
@@ -995,7 +995,7 @@ type E2e {
     let generatedEntrypoint = ignoring.withNewFile(own + "entrypoint/main.dang", written)
     [[own + "entrypoint/notes.secret", "entrypoint/notes.secret"], [own + ".env", ".env"], [own + "notes.DS_Store", "notes.DS_Store"]].each { stray =>
       let over = publishedSdk.generateScope(generatedEntrypoint.withNewFile(stray[0] ?? "", "mine\n").withWorkdir(scope), isModule: true, name: "user-content", clients: []).cwd rescue {
-        err: Error => err.message
+        err: Error! => err.message
       }
       assertContains(over, "holds files dagger generate does not write beside its entrypoint: " + (stray[1] ?? ""), "a stray file beside the entrypoint was not named: " + over)
     }
@@ -1112,7 +1112,7 @@ type E2e {
     assertAdded(floor, tomlGenerateModulePath + "/" + sdkMemberFile)
 
     let older = pythonSdk.mod(ws.withNewFile("/" + pyprojectPath, belowFloor), path: tomlGenerateModulePath).generated.cwd rescue {
-      err: Error => err.message
+      err: Error! => err.message
     }
     assertContainsAll(older, [
       "the module at " + tomlGenerateModulePath + ": this Python SDK needs Python 3.11 or later",
@@ -1127,7 +1127,7 @@ type E2e {
 
     let pinned = ws.withNewFile("/" + tomlGenerateModulePath + "/.python-version", "3.10\n")
     let pinRefused = pythonSdk.mod(pinned, path: tomlGenerateModulePath).generated.cwd rescue {
-      err: Error => err.message
+      err: Error! => err.message
     }
     assertContains(pinRefused, "this Python SDK needs Python 3.11 or later, and .python-version pins Python 3.10. Set it to Python 3.11 or later", "a module pinned to Python 3.10 was generated")
 
@@ -1135,12 +1135,12 @@ type E2e {
     let initRefused = pythonSdk(template: "empty", pythonVersion: "3.10")
       .generateScope(scope.withNewDirectory("/" + initScope, directory).withWorkdir(initScope), isModule: true, name: "python-floor-init", clients: [])
       .cwd rescue {
-        err: Error => err.message
+        err: Error! => err.message
       }
     assertContains(initRefused, "asks for Python 3.10", "a new module asking for Python 3.10 was initialized")
 
     let setRefused = pythonSdk.mod(ws, path: tomlGenerateModulePath).config.set(pythonVersion: "3.10").after.file(pyprojectPath).contents rescue {
-      err: Error => err.message
+      err: Error! => err.message
     }
     assertContains(setRefused, "asks for Python 3.10", "config set wrote Python 3.10")
 
@@ -1307,7 +1307,7 @@ type E2e {
       .moduleRuntime(modSource: runtimeSource(broken, tomlGenerateModulePath), introspectionJson: null)
       .withExec(["true"])
       .stdout rescue {
-        err: Error => err.message
+        err: Error! => err.message
       }
     assertContains(brokenBuild, "tools/unused/pyproject.toml is not valid TOML", "a broken member was not named: " + brokenBuild)
     assertNotContains(brokenBuild, "Traceback", "a broken member surfaced as a traceback")
@@ -1594,11 +1594,11 @@ type E2e {
     # entrypoint: the engine would run the entrypoint on the session's
     # version, and generation would take core from the runtime's.
     let bothShared = manifestOf(ws.withNewFile(manifestPath, ownRuntime + "\n[entrypoint]\nkind = \"dang\"\nsource = \"" + sharedEntrypointSource + "\"\n")) rescue {
-      err: Error => err.message
+      err: Error! => err.message
     }
     assertContainsAll(bothShared, ["both a runtime", "../../../../../../runtime", sharedEntrypointSource, "Remove [entrypoint]"])
     let bothStatic = manifestOf(ws.withNewFile(manifestPath, ownRuntime + "\n[entrypoint]\nkind = \"dang\"\nsource = \"./sdk/entrypoint\"\n")) rescue {
-      err: Error => err.message
+      err: Error! => err.message
     }
     assertContainsAll(bothStatic, ["both a runtime", "./sdk/entrypoint"])
 
@@ -1747,20 +1747,20 @@ type E2e {
     }
     let disagreeing = generated.withNewFile(configPath, "[imports.Dagger]\ndagger = \"v1.0.0-beta.20\"\n\n[imports.Other]\ndagger = \"v1.0.0-beta.20\"\n")
     let scopeDisagreed = dangConfigGenerate(disagreeing).cwd rescue {
-      err: Error => err.message
+      err: Error! => err.message
     }
     assertContains(scopeDisagreed, "declare different Dagger versions", "scope generation did not surface the engine's refusal: " + scopeDisagreed)
     let directDisagreed = dangConfigDirect(disagreeing).cwd rescue {
-      err: Error => err.message
+      err: Error! => err.message
     }
     assertContains(directDisagreed, "declare different Dagger versions", "direct generation did not surface the engine's refusal: " + directDisagreed)
     let endpoint = generated.withNewFile(configPath, "[imports.Dagger]\nendpoint = \"http://example\"\n")
     let scopeRefused = dangConfigGenerate(endpoint).cwd rescue {
-      err: Error => err.message
+      err: Error! => err.message
     }
     assertContains(scopeRefused, "has an endpoint", "scope generation did not surface the sdk-helpers endpoint error: " + scopeRefused)
     let directRefused = dangConfigDirect(endpoint).cwd rescue {
-      err: Error => err.message
+      err: Error! => err.message
     }
     assertContains(directRefused, "has an endpoint", "direct generation did not surface the sdk-helpers endpoint error: " + directRefused)
 
@@ -1877,18 +1877,18 @@ type E2e {
     ]
     let plainScope = outputRoot + "/target-version-scope"
     let plainRefused = pythonSdk(targetVersion: "v9.0.0").generateScope(ws.withNewDirectory("/" + plainScope, directory).withWorkdir(plainScope), isModule: false, name: "target-version-scope", clients: []).cwd rescue {
-      err: Error => err.message
+      err: Error! => err.message
     }
     assertContains(plainRefused, "scope " + plainScope + " pins targetVersion v9.0.0, which is later than " + target, "a scope without a module was not named in the refusal: " + plainRefused)
     refusals.each { case =>
       let setting = case[0] ?? ""
       let want = "module \"" + name + "\" pins targetVersion " + (case[1] ?? "")
       let said = pythonSdk(targetVersion: setting).generateScope(scoped, isModule: true, name: name, clients: []).cwd rescue {
-        err: Error => err.message
+        err: Error! => err.message
       }
       assertContains(said, want, "targetVersion " + setting + " generated, or was refused otherwise: " + said)
       let direct = pythonSdk(targetVersion: setting).mod(pinned, path: scope, findUp: false).rootPath rescue {
-        err: Error => err.message
+        err: Error! => err.message
       }
       assertContains(direct, want, "a module generated directly with targetVersion " + setting + " was not refused the same way: " + direct)
     }
@@ -2090,7 +2090,7 @@ type E2e {
 
   let publishedRefusal(seeded: Workspace!): String! {
     publishedSdk.generateScope(seeded.withWorkdir(tomlGenerateModulePath), isModule: true, name: "toml-generate-app", clients: []).cwd rescue {
-      err: Error => err.message
+      err: Error! => err.message
     }
   }
 
@@ -2131,7 +2131,7 @@ type E2e {
 
     let plain = ws.withNewFile("/" + plainScopePath + "/pyproject.toml", ws.file("/" + plainScopePath + "/pyproject.toml").contents.replace(">=3.14", ">=3.10"))
     let plainRefused = publishedSdk.generateScope(plain.withWorkdir(plainScopePath), isModule: false, name: "plain", clients: [ws.moduleSource("/" + clientDepPath)]).cwd rescue {
-      err: Error => err.message
+      err: Error! => err.message
     }
     assertContains(plainRefused, "allows Python older than 3.11", "a scope without a module asking for Python 3.10 was generated")
 
@@ -2142,7 +2142,7 @@ type E2e {
       .withNewFile("/" + virtual + "/pyproject.toml", "[tool.uv.workspace]\nmembers = [\"libs/*\"]\n")
       .withNewFile("/" + virtual + "/libs/mylib/pyproject.toml", "[project]\nname = \"mylib\"\nversion = \"0.1.0\"\nrequires-python = \">=3.10\"\n")
     let memberRefused = publishedSdk.generateScope(member.withWorkdir(virtual), isModule: false, name: "published-virtual", clients: [ws.moduleSource("/" + clientDepPath)]).cwd rescue {
-      err: Error => err.message
+      err: Error! => err.message
     }
     assertContains(memberRefused, "the workspace member libs/mylib asks for requires-python = \">=3.10\"", "a member asking for Python 3.10 was generated: " + memberRefused)
     let bare = ws.withNewFile("/" + virtual + "/pyproject.toml", "").withNewFile("/" + virtual + "/uv.lock", "version = 1\nrequires-python = \">=3.14\"\n")
@@ -2193,7 +2193,7 @@ type E2e {
     assertContains(cli(playground(own), ["-m", tomlGenerateModulePath, "call", "hello"]).stdout, "hello", "the module did not run on its own runtime")
 
     let refused = publishedOnOwnRuntime(ws, "v1.0.0-beta.9999").directory("/" + tomlGenerateModulePath).digest rescue {
-      err: Error => err.message
+      err: Error! => err.message
     }
     assertContains(refused, "declares engineVersion v1.0.0-beta.9999, which is later than " + target, "a runtime on a release this SDK does not generate for was generated: " + refused)
 
@@ -2628,7 +2628,7 @@ type E2e {
       "[modules.python-sdk]\nsource = \".\"\n\n[SDKS.python]\nmodule = \"python-sdk\"\n\n" +
       "[SDKS.python.SCOPES.\"" + path + "\".SETTINGS]\ntargetVersion = 18\n")
     let said = pythonSdk.mod(pinned, path: path, findUp: false).rootPath rescue {
-      err: Error => err.message
+      err: Error! => err.message
     }
     assertContains(said, "the module at " + path + " pins targetVersion \"18\", which is no engine release", "the recorded pin was not read or refused: " + said)
     null
@@ -3010,11 +3010,11 @@ type E2e {
       let want = case[1] ?? ""
       let seeded = ws.withNewFile(manifestPath, config)
       let directRefused = pythonSdk.mod(seeded, path: tomlGenerateModulePath, findUp: false).generated.cwd rescue {
-        err: Error => err.message
+        err: Error! => err.message
       }
       assertContains(directRefused, want, "direct generation: expected " + want + "; got " + directRefused)
       let scopeRefused = pythonSdk.generateScope(seeded.withWorkdir(tomlGenerateModulePath), isModule: true, name: name, clients: []).cwd rescue {
-        err: Error => err.message
+        err: Error! => err.message
       }
       assertContains(scopeRefused, want, "scope generation: expected " + want + "; got " + scopeRefused)
     }
@@ -3054,7 +3054,7 @@ type E2e {
     assertNotContains(included, "[entrypoint]", "a module of some files only was put on an entrypoint")
 
     let clients = static.generateScope(ws.withNewFile(manifestPath, "name = \"toml-generate-app\"\n\n[clients]\ngo = { path = \"gen\" }\n").withWorkdir(tomlGenerateModulePath), isModule: true, name: name, clients: []).cwd rescue {
-      err: Error => err.message
+      err: Error! => err.message
     }
     assertContainsAll(clients, ["[clients] table", "dagger.toml", "remove the table"])
 
@@ -3062,7 +3062,7 @@ type E2e {
     # this SDK wrote, not a runtime of the user's own.
     let quotedRuntime = static.generateScope(ws.withNewFile(manifestPath, "name = 'toml-generate-app'\n\n[runtime]\nsource = 'python'\n").withWorkdir(tomlGenerateModulePath), isModule: true, name: name, clients: [])
       .file("/" + tomlGenerateModulePath + "/dagger-module.toml").contents rescue {
-        err: Error => err.message
+        err: Error! => err.message
       }
     assertContains(quotedRuntime, "./sdk/entrypoint", "a single-quoted builtin runtime was refused on the static path: " + quotedRuntime)
 
@@ -3137,7 +3137,7 @@ type E2e {
 
   let resourcesAttempt(sdk: PythonSDK!, ws: Workspace!): String! {
     resourcesGenerated(sdk, ws).file("/" + resourcesAppPath + "/sdk/entrypoint/main.dang").contents rescue {
-      err: Error => err.message
+      err: Error! => err.message
     }
   }
 
@@ -3227,7 +3227,7 @@ type E2e {
     let moduleInVenv = pythonSdk
       .generateScope(ws.withDirectory("/" + venvModule, ws.directory("/" + resourcesAppPath)).withWorkdir(venvModule), isModule: true, name: "resources-app", clients: [])
       .file("/" + venvModule + "/sdk/entrypoint/main.dang").contents rescue {
-        err: Error => err.message
+        err: Error! => err.message
       }
     let besideJunk = ws
       .withNewFile("/" + resourcesAppPath + "/.venv/lib/junk/pyproject.toml", "[project\n")
