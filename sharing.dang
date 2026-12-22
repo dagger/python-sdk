@@ -482,11 +482,28 @@ type ScopeSettings {
   }
 
   """
-  The SDK module's setting in dagger.toml, or empty when unset.
+  The SDK module's setting in dagger.toml, or empty when unset. The file is
+  read whole, so an unset key is no failed call.
   """
   let moduleSetting(key: String!): String! {
-    let sdk = ws.sdk(name: currentModule.name).name
-    let module = ws.configRead(key: "sdks." + sdk + ".module") rescue { err: Error! => currentModule.name }
-    ws.configRead(key: "modules." + module + ".settings." + key) rescue { err: Error! => "" }
+    let config = (TOML.decode(ws.configRead(key: "")) :: Map[Decoded!]!)
+    let module = textAt(config, ["sdks", ws.sdk(name: currentModule.name).name, "module"])
+    textAt(config, ["modules", if (module == "") { currentModule.name } else { module }, "settings", key])
+  }
+
+  """
+  The value at a path of a TOML table as text, a string unquoted, or empty
+  where there is none.
+  """
+  let textAt(table: Map[Decoded!]!, path: [String!]!): String! {
+    let value = table[path[0] ?? ""]
+    if (value == null) {
+      ""
+    } else if (path.length == 1) {
+      let raw = JSON.encode(value)
+      if (raw.hasPrefix("\"")) { (JSON.decode(raw) :: String!) } else { raw }
+    } else {
+      textAt((value :: Map[Decoded!]!) rescue { err: Error! => [:] }, path.dropFirst(1))
+    }
   }
 }
