@@ -78,6 +78,10 @@ type PythonModuleBuild {
 
     let compiled = base(baseImageFor(cfg), uvImageFor(cfg), cfg)
       .withEnvVariable("UV_COMPILE_BYTECODE", "1")
+      # By default uv allows 60s for each bytecode compile worker to start and
+      # for each file to compile, and fails the install if any one takes
+      # longer. Allow more time for slow worker startup or compilation.
+      .withEnvVariable("UV_COMPILE_BYTECODE_TIMEOUT", "600")
       # Bytecode keyed on its source's hash rather than the time uv copied
       # the source, so the same inputs build the same layer, byte for byte.
       # Unchecked: the bytecode and its source only change together, in a
