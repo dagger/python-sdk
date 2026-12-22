@@ -845,6 +845,48 @@ dagger-clients-linter.workspace = true
 	}
 }
 
+// A root with no [project] installs its members and its dev group, so a
+// shared client, which is no member, is required there; the requirement goes
+// when the client is no longer shared, and nothing of the user's goes with it.
+func TestEditScopeRequiresASharedClientWithoutAProject(t *testing.T) {
+	local := published()
+	local.Members = []string{"clients/linter"}
+	local.Sources = []string{"dagger-clients-linter"}
+	local.Dependencies = append(local.Dependencies, "dagger-clients-linter")
+	withLocal := mustEdit(t, "[dependency-groups]\ndev = [\"pytest\"]\n", local)
+	if strings.Contains(withLocal, "dev = [\"pytest\", \"dagger-io==1.0.0-beta.31\", \"dagger-clients-core==1.0.0-beta.31\", \"dagger-clients-linter\"]") {
+		t.Errorf("a client that is a member was required in the dev group:\n%s", withLocal)
+	}
+	shared := published()
+	shared.Stale = append(shared.Stale, "clients/linter")
+	shared.PathSources = []pathSource{{Name: "dagger-clients-linter", Path: "../shared/linter"}}
+	shared.Dependencies = append(shared.Dependencies, "dagger-clients-linter")
+	got := mustEdit(t, withLocal, shared)
+	want := `[dependency-groups]
+dev = ["pytest", "dagger-io==1.0.0-beta.31", "dagger-clients-core==1.0.0-beta.31", "dagger-clients-linter"]
+
+[tool.uv.workspace]
+members = []
+
+[tool.uv.sources]
+dagger-clients-linter = { path = "../shared/linter", editable = true }
+`
+	if got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+	if again := mustEdit(t, got, shared); again != got {
+		t.Errorf("a second edit changed the file:\n%s", again)
+	}
+	back := mustEdit(t, got, local)
+	if back != withLocal {
+		t.Errorf("moving the client back got:\n%s\nwant:\n%s", back, withLocal)
+	}
+	gone := mustEdit(t, got, published())
+	if strings.Contains(gone, "dagger-clients-linter") || !strings.Contains(gone, "\"pytest\"") {
+		t.Errorf("removing the shared client got:\n%s", gone)
+	}
+}
+
 func TestEditScopeRefusesABadPathSourceFlag(t *testing.T) {
 	file := t.TempDir() + "/pyproject.toml"
 	if err := os.WriteFile(file, []byte(scopeTemplate), 0o644); err != nil {

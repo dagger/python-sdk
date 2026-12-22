@@ -141,17 +141,24 @@ func editScope(src []byte, edit scopeEdit) ([]byte, error) {
 	d.editSources(edit)
 	if d.section("project") != nil {
 		d.editArray("project", "dependencies", edit.Dependencies, ownedDependency, dependencyName, false)
-	} else if groups := strs(table(doc, "dependency-groups")["dev"]); edit.pins() != nil || contains(groups, coreName, dependencyName) {
+	} else if groups := strs(table(doc, "dependency-groups")["dev"]); edit.pins() != nil || contains(groups, coreName, dependencyName) ||
+		len(edit.PathSources) > 0 || slices.ContainsFunc(groups, func(g string) bool { return wasShared(doc, dependencyName(g)) }) {
 		// No [project] takes dependencies. uv syncs the members of such a
-		// root, and its dev group, so only the pins need a place.
+		// root, and its dev group, so only the pins need a place, and the
+		// clients other scopes share, which are no members: a path source
+		// alone installs nothing. A client shared before and no longer is
+		// the SDK's to take out.
 		if d.section("dependency-groups") == nil && table(doc, "dependency-groups") != nil {
 			return nil, fmt.Errorf("pyproject.toml has a layout the SDK cannot edit: dependency-groups is not a table of its own. Write it as an unquoted [dependency-groups] header%s", regenerate)
 		}
 		want := edit.pins()
-		if want == nil {
+		if want == nil && contains(groups, coreName, dependencyName) {
 			want = []string{coreName}
 		}
-		d.editArray("dependency-groups", "dev", want, func(string) bool { return false }, dependencyName, true)
+		for _, p := range edit.PathSources {
+			want = append(want, p.Name)
+		}
+		d.editArray("dependency-groups", "dev", want, func(name string) bool { return wasShared(doc, name) }, dependencyName, true)
 	}
 	if edit.GlobalClient != nil {
 		d.editGlobalClient(*edit.GlobalClient)
@@ -209,6 +216,13 @@ func checkScope(out []byte, edit scopeEdit) error {
 		for _, pin := range edit.pins() {
 			if !slices.Contains(dependencies, any(pin)) {
 				return fail(fmt.Sprintf("[project] dependencies lacks %q", pin))
+			}
+		}
+	} else {
+		dev := strs(table(doc, "dependency-groups")["dev"])
+		for _, p := range edit.PathSources {
+			if !contains(dev, p.Name, dependencyName) {
+				return fail(fmt.Sprintf("[dependency-groups] dev lacks %q", p.Name))
 			}
 		}
 	}

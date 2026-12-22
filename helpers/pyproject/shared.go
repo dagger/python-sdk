@@ -81,6 +81,17 @@ func refersTo(tree, project string, doc map[string]any, target string) bool {
 	return false
 }
 
+// wasShared reports whether a scope file imports a distribution of the SDK's
+// by a path source: a client other scopes share.
+func wasShared(doc map[string]any, name string) bool {
+	for _, line := range strings.Split(pathSources(doc), "\n") {
+		if shared, _, ok := strings.Cut(line, "\t"); ok && shared == normalizeDistribution(name) {
+			return true
+		}
+	}
+	return false
+}
+
 // pathSources lists the path sources of the distributions the SDK owns,
 // dagger-clients-*, one "<name>\t<path>" line each, as a scope file writes
 // them: the shared clients the scope imports.
