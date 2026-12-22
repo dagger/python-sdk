@@ -10,6 +10,10 @@ project. Both get the same tree:
                     alone beside published libraries
   clients/core/     the core bindings, unless the scope depends on published
                     libraries
+
+A client whose target other scopes declare too is generated once outside
+them all, at the shared root, and the scope imports it by a path source; see
+sharing.dang.
 """
 type Scope {
   """
@@ -59,19 +63,31 @@ type Scope {
   let generateLibraries: Boolean!
 
   """
+  The clients the scope shares with other scopes, and where they go.
+  """
+  let sharing: Sharing!
+
+  """
   The workspace with the scope generated: one member per client written
   whole, with a ruff.toml that keeps ruff out of it, a client that is no
   longer declared deleted, and the SDK-owned entries of the scope file set.
   sdk/ and clients/core are members too when the libraries are generated, and
-  deleted when they are published. Everything else is left as it is.
+  deleted when they are published. A client the scope shares with others is
+  written whole at the shared root instead, and the scope file imports it
+  by a path source. Everything else is left as it is.
   """
   pub generated: Workspace! {
     let existing = ws.directory(root, gitignore: true)
     let members = clientMembers
     checkNames(members)
     checkClientTargets(members)
-    checkMembers(existing, members)
-    let stale = staleClients(existing, members)
+    let shared = members.filter { member => sharing.isShared(member, published) }
+    let local = members.filter { member => shared.any { other => other.ref == member.ref } == false }
+    checkMembers(existing, local)
+    if (shared.length > 0) {
+      sharing.check(shared, view, members)
+    }
+    let stale = staleClients(existing, local)
     let withoutStale = stale.reduce(ws) { target, dir =>
       target.withoutDirectory(memberPath(clientsDirName + "/" + dir))
     }
@@ -83,21 +99,34 @@ type Scope {
     let withCore = if (published) {
       checkFloor
       checkPublished
-      # An empty clients/ is left on the host unless it goes with core.
-      let coreOnly = members.length == 0 and existing.exists(clientsDirName + "/" + coreDirName) and
-        ws.directory(memberPath(clientsDirName)).entries.join(" ") == coreDirName + "/"
-      let withoutCore = without(cleared, existing, if (coreOnly) { clientsDirName } else { clientsDirName + "/" + coreDirName })
+      # An empty clients/ is left on the host unless it goes with core, or
+      # with the last client the scope now imports from the shared root.
+      let moved = stale.filter { dir => shared.any { member => member.dir == dir } }
+      let emptied = local.length == 0 and (existing.exists(clientsDirName + "/" + coreDirName) or moved.length > 0) and
+        ws.directory(memberPath(clientsDirName)).entries.all { entry =>
+          entry == coreDirName + "/" or moved.contains(entry.trimSuffix("/"))
+        }
+      let withoutCore = without(cleared, existing, if (emptied) { clientsDirName } else { clientsDirName + "/" + coreDirName })
       without(withoutCore, existing, sdkDirName)
     } else {
       let withSdk = replaced(cleared, sdkDirName, sdkMember(members))
       replaced(withSdk, clientsDirName + "/" + coreDirName, coreMember)
     }
-    let withClients = members.reduce(withCore) { target, member =>
+    let withClients = local.reduce(withCore) { target, member =>
       replaced(target, clientsDirName + "/" + member.dir, clientMember(member))
     }
-    let file = scopeFile(existing, members, stale)
-    checkRuntimeReads(file, members)
-    relocked(existing, withClients.withNewFile(memberPath(scopeFileName), file.contents))
+    # Written whole too, with the very bytes of the scope's own client: every
+    # scope that shares it writes it, and the engine folds the same bytes.
+    let withShared = shared.reduce(withClients) { target, member =>
+      let at = sharing.root + "/" + member.dir
+      let present = target.directory("/", include: [at], exclude: [at + "/**"]).exists(at)
+      (if (present) { target.withoutDirectory("/" + at) } else { target })
+        .withDirectory("/" + at, clientMember(member).withNewFile("ruff.toml", generatedRuffConfig))
+    }
+    let tidied = sharing.cleaned(withShared, shared, members)
+    let file = scopeFile(existing, local, shared, stale)
+    checkRuntimeReads(file, local)
+    relocked(existing, tidied.withNewFile(memberPath(scopeFileName), file.contents))
   }
 
   """
@@ -358,12 +387,13 @@ type Scope {
   let relocked(existing: Directory!, target: Workspace!): Workspace! {
     if (existing.exists(lockFileName)) {
       let scopeDir = target.directory(root, exclude: [".venv", "**/.venv", "**/__pycache__"], gitignore: true)
-      # A path dependency of the user's own may sit outside the scope: a
-      # package the modules of one repository share. uv reads it to lock, so
-      # the workspace comes in behind the scope when the scope reads one,
-      # which keeps the lock's inputs to the scope alone for every other.
+      # A path dependency may sit outside the scope: a package the modules of
+      # one repository share, or a client other scopes share. uv reads it to
+      # lock, so the workspace as generated comes in behind the scope when
+      # the scope reads one, which keeps the lock's inputs to the scope alone
+      # for every other.
       let tree = if (PyprojectHelper().outsidePaths(target, path).length > 0) {
-        ws.directory("/", exclude: [".git", "**/.venv", "**/__pycache__", "**/node_modules"], gitignore: true)
+        target.directory("/", exclude: [".git", "**/.venv", "**/__pycache__", "**/node_modules"], gitignore: true)
           .withDirectory(path, scopeDir)
       } else {
         directory.withDirectory(path, scopeDir)
@@ -815,7 +845,7 @@ type Scope {
   directory carries the generated marker: any other member under clients/
   is the user's, and stays in the workspace with its directory.
   """
-  let scopeFile(existing: Directory!, members: [ClientMember!]!, stale: [String!]!): File! {
+  let scopeFile(existing: Directory!, members: [ClientMember!]!, shared: [ClientMember!]!, stale: [String!]!): File! {
     let current = if (existing.exists(scopeFileName)) {
       existing.file(scopeFileName)
     } else {
@@ -844,6 +874,13 @@ type Scope {
         "--dependency", member.distribution,
       ]
     }
+    # A shared client is no member of the scope: its source is a path to it.
+    let sharedFlags = shared.reduce([] :: [String!]!) { flags, member =>
+      flags + [
+        "--path-source", member.distribution + "=" + sharing.sourcePath(sharing.root + "/" + member.dir),
+        "--dependency", member.distribution,
+      ]
+    }
     let staleFlags = stale.reduce([] :: [String!]!) { flags, dir =>
       flags + ["--stale-member", clientsDirName + "/" + dir]
     }
@@ -853,7 +890,7 @@ type Scope {
     let upgrade = if ((upgrading or migrating) and globalClient) { ["--global-client", "true"] } else { [] :: [String!]! }
     PyprojectHelper().tool
       .withFile(toolPath, current)
-      .withExec(["pyproject", "edit-scope", toolPath] + base + perClient + staleFlags + upgrade)
+      .withExec(["pyproject", "edit-scope", toolPath] + base + perClient + sharedFlags + staleFlags + upgrade)
       .file(toolPath)
   }
 

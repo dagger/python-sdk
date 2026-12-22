@@ -53,6 +53,11 @@ type Mod {
   let clients: [ModuleSource!]
 
   """
+  The clients the module's scope shares with other scopes, and where they go.
+  """
+  let sharing: Sharing!
+
+  """
   Module root relative to the client's cwd.
   """
   pub path: String! {
@@ -116,6 +121,7 @@ type Mod {
         migrating: migrating,
         targetVersion: targetVersion,
         generateLibraries: generateLibraries,
+        sharing: sharing,
       )
       # The scope writes sdk/ whole, so an entrypoint from an earlier static
       # generation is gone unless it is written again. It also relocks

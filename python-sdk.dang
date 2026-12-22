@@ -44,6 +44,13 @@ type PythonSdk {
   pub generateLibraries: Boolean! = false
 
   """
+  Where a client that two or more scopes share is generated, from the
+  workspace root, for the whole workspace; empty is .dagger/clients/<SDK
+  name>. Changing it moves the shared clients at the next generation.
+  """
+  pub sharedClientsPath: String! = ""
+
+  """
   The distributions a Dagger release publishes.
   """
   pub libraries: Libraries! {
@@ -64,8 +71,24 @@ type PythonSdk {
     if (found == null) {
       null
     } else {
-      clientRootOf(ws, normalizePath(found.trimSuffix("pyproject.toml")))
+      let dir = normalizePath(found.trimSuffix("pyproject.toml"))
+      if (isSharedMember(ws, dir)) {
+        null
+      } else {
+        clientRootOf(ws, dir)
+      }
     }
+  }
+
+  """
+  Whether a directory is a client two or more scopes share: a generated
+  member under the shared root. No scope holds it, so none answers for it,
+  and a client added from there would have no scope to go in.
+  """
+  let isSharedMember(ws: Workspace!, dir: String!): Boolean! {
+    let sharing = Sharing(ws: ws, scope: dir, setting: sharedClientsPath, mode: "", active: true)
+    let root = if (sharing.enabled) { sharing.sharedRoot rescue { err: Error! => "" } } else { "" }
+    root != "" and dir.hasPrefix(root + "/") and isGeneratedMember(ws, dir)
   }
 
   """
@@ -185,7 +208,17 @@ type PythonSdk {
     # Resolve local client paths from the workspace root.
     let rooted = ws.withWorkdir(".")
     if (isModule == false) {
-      Scope(path: scope, ws: rooted, clients: clients, isModule: false, engineVersion: "", migrating: false, targetVersion: targetVersionOf(targetVersion), generateLibraries: generateLibraries).generated.withWorkdir(scope)
+      Scope(
+        path: scope,
+        ws: rooted,
+        clients: clients,
+        isModule: false,
+        engineVersion: "",
+        migrating: false,
+        targetVersion: targetVersionOf(targetVersion),
+        generateLibraries: generateLibraries,
+        sharing: Sharing(ws: rooted, scope: scope, setting: sharedClientsPath, mode: "", active: true),
+      ).generated.withWorkdir(scope)
     } else {
       let hadConfig = hasModuleConfig(ws, scope)
       let initialized = if (hadConfig) {
@@ -216,8 +249,43 @@ type PythonSdk {
         targetVersion: targetVersionOf(targetVersion),
         generateLibraries: generateLibraries,
         clients: clients,
+        sharing: Sharing(ws: configured, scope: scope, setting: sharedClientsPath, mode: mode, active: true),
       ).generated.withWorkdir(scope)
     }
+  }
+
+  """
+  Whether another scope can import a client that scopes share, by the
+  settings the workspace config records for it: it depends on the published
+  libraries, and a module among them runs on the entrypoint generated into it
+  and builds with uv. A scope that cannot keeps its own copy of the client,
+  and does not count toward sharing it.
+  """
+  let sharesClients(ws: Workspace!, path: String!): Boolean! {
+    let scope = normalizePath(path)
+    let settings = ScopeSettings(ws: ws, path: scope)
+    let isModule = ws.sdk(name: currentModule.name).modules.{{source}}.any { module => normalizePath(module.source) == scope }
+    let target = targetVersionOf(settings.string("targetVersion"))
+    let libraries = settings.boolean("generateLibraries")
+    # A scope its own generation creates has no files to say otherwise yet.
+    let present = scope == "." or ws.directory("/", include: [scope], exclude: [scope + "/**"]).exists(scope)
+    let published = if (present) {
+      Scope(
+        path: scope,
+        ws: ws,
+        clients: [] :: [ModuleSource!]!,
+        isModule: isModule,
+        engineVersion: if (isModule) { scopeEngineVersion(ws, scope) } else { "" },
+        migrating: isModule and migratingModule(ws, scope),
+        targetVersion: target,
+        generateLibraries: libraries,
+        sharing: Sharing(ws: ws, scope: scope, setting: "", mode: "", active: false),
+      ).published
+    } else {
+      libraries == false and Releases().publishesLibraries(target)
+    }
+    published and (isModule == false or
+      (entrypointModeWith(ws, scope, settings.boolean("legacyRuntime")) == generatedMode and buildsWithUv(ws, scope)))
   }
 
   """
@@ -607,12 +675,20 @@ type PythonSdk {
   SDK setting for one that has no manifest yet.
   """
   let entrypointModeOf(ws: Workspace!, scope: String!): String! {
+    entrypointModeWith(ws, scope, legacyRuntime)
+  }
+
+  """
+  entrypointModeOf, with the legacyRuntime setting of the scope, which for
+  another scope than the one generated is the config's.
+  """
+  let entrypointModeWith(ws: Workspace!, scope: String!, legacy: Boolean!): String! {
     # A runtime of the user's own comes first: a manifest that also names an
     # entrypoint is refused when the manifest is written, by the one error that
     # names both, rather than by a generated entrypoint's own objections.
     if (keepsOwnRuntime(ws, scope)) {
       runtimeMode
-    } else if (legacyRuntime) {
+    } else if (legacy) {
       runtimeMode
     } else if (needsOwnRuntime(ws, scope)) {
       # Before the entrypoint a manifest names: no entrypoint can honour these
@@ -738,16 +814,25 @@ type PythonSdk {
     checkTarget(moduleSubject(ws, modPath), setting)
     checkEngineVersion(moduleSubject(ws, modPath), scopeEngineVersion(ws, modPath))
     let libraries = settings.scopeSetting(path: "/" + modPath, key: "generateLibraries")
+    let sharedPath = settings.scopeSetting(path: "/" + modPath, key: "sharedClientsPath")
+    let mode = entrypointModeOf(ws, modPath)
 
     Mod(
       rootPath: modPath,
       ws: ws,
-      entrypointMode: entrypointModeOf(ws, modPath),
+      entrypointMode: mode,
       migrating: migratingModule(ws, modPath),
       engineVersion: scopeEngineVersion(ws, modPath),
       targetVersion: targetVersionOf(setting),
       generateLibraries: if (libraries == null) { generateLibraries } else { libraries.asBoolean },
       clients: null,
+      sharing: Sharing(
+        ws: ws,
+        scope: modPath,
+        setting: if (sharedPath == null) { sharedClientsPath } else { sharedPath.asString rescue { err: Error! => (sharedPath.contents :: String!) } },
+        mode: mode,
+        active: true,
+      ),
     )
   }
 
@@ -783,6 +868,7 @@ type PythonSdk {
       targetVersion: targetVersionOf(targetVersion),
       generateLibraries: generateLibraries,
       clients: [] :: [ModuleSource!]!,
+      sharing: Sharing(ws: ws, scope: scope, setting: "", mode: "", active: false),
     )
     let names = staged.naming.typeNames(names: [name])
     if (names.length != 1) {

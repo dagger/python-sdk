@@ -53,6 +53,8 @@ type Libraries {
   A scope in an empty workspace, whose helpers read nothing from it.
   """
   let scope: Scope! {
-    Scope(path: ".", ws: directory.asWorkspace, clients: [], isModule: false, engineVersion: "", migrating: false, targetVersion: "", generateLibraries: true)
+    let ws = directory.asWorkspace
+    Scope(path: ".", ws: ws, clients: [], isModule: false, engineVersion: "", migrating: false, targetVersion: "", generateLibraries: true,
+      sharing: Sharing(ws: ws, scope: ".", setting: "", mode: "", active: false))
   }
 }

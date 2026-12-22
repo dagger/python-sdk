@@ -1,0 +1,492 @@
+"""
+Clients that two or more scopes share. A target that two or more scopes
+declare, each able to import a client from outside it, gets one client, at
+<root>/<dir>, which each of them imports by an editable path source. A target
+stays shared while a scope that can import it still declares it, so the state
+is the tree itself: the shared member at the root, or the path source of a
+scope that imports it from where an earlier root put it. A target that only
+one scope declares, and never shared, stays at <scope>/clients/<dir>.
+
+Every consumer writes the shared member's bytes; the engine folds identical
+writes from several scopes into one, but keeps the last of different ones in
+silence, so generation refuses whatever would make the consumers disagree.
+"""
+type Sharing {
+  """
+  The workspace, at its root.
+  """
+  let ws: Workspace!
+
+  """
+  The scope being generated, from the workspace root.
+  """
+  let scope: String!
+
+  """
+  The scope's sharedClientsPath setting, empty for .dagger/clients/<SDK name>.
+  """
+  let setting: String!
+
+  """
+  How the scope's module runs, as Mod.entrypointMode names it, or empty for
+  a scope without a module.
+  """
+  let mode: String!
+
+  """
+  Whether the scope's build reads a client from outside the scope: a scope
+  without a module, or a module on the entrypoint generated into it that
+  builds with uv. Its libraries are the other condition, which the scope
+  itself knows.
+  """
+  let fits: Boolean! {
+    mode == "" or (mode == "generated" and buildsWithUv(ws, scope))
+  }
+
+  """
+  False for a scope that shares nothing whatever the config says: a peer read
+  for its settings, or the library the SDK builds.
+  """
+  let active: Boolean!
+
+  """
+  The SDK's installed name, empty when the workspace config does not install
+  it: a workspace built from a directory, which declares no scopes.
+  """
+  let sdkName: String! {
+    if (active) {
+      ws.sdk(name: currentModule.name).name rescue { err: Error! => "" }
+    } else {
+      ""
+    }
+  }
+
+  pub enabled: Boolean! {
+    sdkName != ""
+  }
+
+  """
+  Every client the workspace config declares: the scope that declares it,
+  and the reference its descriptor names, the same as ClientMember.ref.
+  """
+  let declarations: [SharedDeclaration!]! {
+    if (enabled) {
+      ws.sdk(name: currentModule.name).clients.{{name, source}}.map { client =>
+        SharedDeclaration(scope: normalized(client.name), ref: refOf(client.source))
+      }
+    } else {
+      [] :: [SharedDeclaration!]!
+    }
+  }
+
+  """
+  The scopes `dagger generate` generates from the config: the modules, and
+  every scope that declares a client. Each reconciles its own scope file.
+  """
+  let configured: [String!]! {
+    if (enabled) {
+      let modules = ws.sdk(name: currentModule.name).modules.{{source}}.map { module => normalized(module.source) }
+      (modules + declarations.map { d => d.scope }).uniq
+    } else {
+      [] :: [String!]!
+    }
+  }
+
+  """
+  A local target as the config records it, "./path" from the workspace
+  root, is bound by "/path"; a Git target by its ref, as written.
+  """
+  let refOf(source: String!): String! {
+    if (source.hasPrefix(".") or source.hasPrefix("/")) {
+      let trimmed = normalized(source)
+      if (trimmed == ".") { "/" } else { "/" + trimmed }
+    } else {
+      source
+    }
+  }
+
+  """
+  The directory shared members go in, from the workspace root: the setting,
+  or .dagger/clients/<SDK name>. A path that is absolute, leaves the
+  workspace, names its root, or takes the place of the scope's own members
+  is refused.
+  """
+  pub root: String! {
+    let path = sharedRoot
+    let own = ["clients", "sdk"].map { dir => if (scope == ".") { dir } else { scope + "/" + dir } }
+    if (own.any { dir => path == dir or path.hasPrefix(dir + "/") }) {
+      raise rootRefusal("is inside " + scope + ", where the scope's own members go")
+    }
+    path
+  }
+
+  """
+  The root, whatever scope is generated.
+  """
+  pub sharedRoot: String! {
+    if (rawRoot.hasPrefix("/")) {
+      raise rootRefusal("is absolute")
+    }
+    let resolved = joined(".", rawRoot)
+    if (resolved == "") {
+      raise rootRefusal("leaves the workspace")
+    }
+    if (resolved == ".") {
+      raise rootRefusal("names the workspace root")
+    }
+    resolved
+  }
+
+  let rawRoot: String! {
+    if (setting == "") { ".dagger/clients/" + sdkName } else { setting }
+  }
+
+  let rootRefusal(why: String!): String! {
+    "sharedClientsPath \"" + rawRoot + "\" " + why +
+      ": set it to a directory inside the workspace, from its root, such as .dagger/clients/" + sdkName +
+      ", under [modules." + currentModule.name + ".settings] in dagger.toml, then run dagger generate again"
+  }
+
+  """
+  Whether a client of the scope is shared: the scope can import it, and two
+  or more scopes that can declare its target, or it was shared before and
+  one still does.
+  """
+  pub isShared(member: ClientMember!, eligible: Boolean!): Boolean! {
+    enabled and eligible and fits and
+      (consumers(member.ref, true).length >= 2 or wasShared(member.ref))
+  }
+
+  let wasShared(ref: String!): Boolean! {
+    existing.any { shared => shared.ref == ref } or imported.any { shared => shared.ref == ref }
+  }
+
+  """
+  The scopes that can import the client of a target and declare it, the
+  scope being generated first when it is one of them.
+  """
+  pub consumers(ref: String!, mine: Boolean!): [String!]! {
+    let others = declarations
+      .filter { d => d.ref == ref and d.scope != scope }
+      .map { d => d.scope }
+      .uniq
+      .filter { peer => PythonSdk().sharesClients(ws, peer) }
+    (if (mine) { [scope] } else { [] :: [String!]! }) + others
+  }
+
+  """
+  The shared members under the root, each a directory with the generated
+  client marker, and the target its descriptor names.
+  """
+  pub existing: [SharedMember!]! {
+    if (enabled == false) {
+      [] :: [SharedMember!]!
+    } else {
+      let dir = ws.directory("/", include: [root + "/*/pyproject.toml"])
+      if (dir.exists(root) == false) {
+        [] :: [SharedMember!]!
+      } else {
+        PyprojectHelper().tool
+          .withDirectory("/scope/clients", dir.directory(root))
+          .withExec(["pyproject", "get-member-kinds", "/scope"])
+          .stdout
+          .split("\n")
+          .filter { line => line.hasPrefix("clients/") and line.hasSuffix(" client") }
+          .map { line =>
+            let name = line.trimPrefix("clients/").trimSuffix(" client")
+            SharedMember(dir: root + "/" + name, ref: targetRef(root + "/" + name))
+          }
+      }
+    }
+  }
+
+  """
+  The shared members the scope file imports by a path source: where an
+  earlier root put them, or the root. Only a directory with the generated
+  client marker counts, so a path source of the user's is never one.
+  """
+  pub imported: [SharedMember!]! {
+    let file = if (scope == ".") { "pyproject.toml" } else { scope + "/pyproject.toml" }
+    let current = ws.directory("/", include: [file])
+    if (enabled == false or current.exists(file) == false or current.file(file).contents.contains("dagger-clients-") == false) {
+      [] :: [SharedMember!]!
+    } else {
+      PyprojectHelper().tool
+        .withFile("/work/pyproject.toml", current.file(file))
+        .withExec(["pyproject", "get-path-sources", "/work/pyproject.toml"])
+        .stdout
+        .split("\n")
+        .filter { line => line.contains("\t") }
+        .map { line => joined(scope, line.split("\t", limit: 2)[1] ?? "") }
+        .filter { dir => dir != "" and dir != "." and isClient(dir) }
+        .map { dir => SharedMember(dir: dir, ref: targetRef(dir)) }
+    }
+  }
+
+  """
+  Whether a directory holds a member with the generated client marker.
+  """
+  let isClient(dir: String!): Boolean! {
+    let file = dir + "/pyproject.toml"
+    let found = ws.directory("/", include: [file])
+    found.exists(file) and PyprojectHelper().generatedKind(found.file(file)) == "client"
+  }
+
+  """
+  The target a generated client's descriptor names, or empty.
+  """
+  let targetRef(dir: String!): String! {
+    let found = ws.directory("/", include: [dir + "/src/dagger_clients/*/_target.py"])
+    let files = found.glob(dir + "/src/dagger_clients/*/_target.py")
+    if (files.length == 0) {
+      ""
+    } else {
+      let m = found.file(files[0] ?? "").contents.match("(?m)^REF = (\".*\")$")
+      if (m == null) { "" } else { (JSON.decode(m.captures[0] ?? "\"\"") :: String!) rescue { err: Error! => "" } }
+    }
+  }
+
+  """
+  Where the scope imports a shared member from: its path from the scope.
+  """
+  pub sourcePath(dir: String!): String! {
+    let from = if (scope == ".") { [] :: [String!]! } else { scope.split("/") }
+    let to = dir.split("/")
+    let common = commonLength(from, to, 0)
+    (from.dropFirst(common).map { part => ".." } + to.dropFirst(common)).join("/")
+  }
+
+  let commonLength(a: [String!]!, b: [String!]!, i: Int!): Int! {
+    if (i < a.length and i < b.length and a[i] == b[i]) { commonLength(a, b, i + 1) } else { i }
+  }
+
+  """
+  Refuse, before anything is written, what would make the consumers of a
+  shared client write different bytes, or write it over what is not one.
+  """
+  pub check(shared: [ClientMember!]!, release: String!, names: [ClientMember!]!): Void {
+    shared.each { member =>
+      let users = consumers(member.ref, true)
+      let peers = users.filter { peer => peer != scope }
+      let named = "the client \"" + member.name + "\" that " + users.join(", ") + " share"
+      let releases = peers.filter { peer => releaseOf(peer) != release }
+      if (releases.length > 0) {
+        raise named + " would be generated for different releases (" +
+          ([scope + ": " + release] + releases.map { peer => peer + ": " + releaseOf(peer) }).join(", ") +
+          "): set targetVersion to one release in their settings in dagger.toml, then run dagger generate again"
+      }
+      let roots = peers.filter { peer => rootOf(peer) != root }
+      if (roots.length > 0) {
+        raise named + " would be generated in different directories (" +
+          ([scope + ": " + root] + roots.map { peer => peer + ": " + rootOf(peer) }).join(", ") +
+          "): sharedClientsPath applies to the whole workspace, so set it under [modules." + currentModule.name +
+          ".settings] alone and remove it from the scope settings in dagger.toml, then run dagger generate again"
+      }
+      let at = root + "/" + member.dir
+      let there = ws.directory("/", include: [at + "/pyproject.toml"])
+      if (ws.directory("/", include: [at], exclude: [at + "/**"]).exists(at) and isClient(at) == false) {
+        raise at + "/ exists and is not a generated client; " + named + " is generated there: move it away, " +
+          "or set sharedClientsPath to another directory, then run dagger generate again"
+      }
+      let held = if (there.exists(at + "/pyproject.toml")) { targetRef(at) } else { "" }
+      if (held != "" and held != member.ref and consumers(held, false).length > 0) {
+        raise collision(member, held)
+      }
+      let rivals = declarations
+        .map { d => d.ref }
+        .uniq
+        .filter { ref => ref != member.ref and names.any { mine => mine.ref == ref } == false }
+        .filter { ref => declarations.filter { d => d.ref == ref }.map { d => d.scope }.uniq.length >= 2 }
+        .filter { ref => dirOf(nameOf(ref)) == member.dir and consumers(ref, false).length >= 2 }
+      if (rivals.length > 0) {
+        raise collision(member, rivals[0] ?? "")
+      }
+      null
+    }
+    null
+  }
+
+  let collision(member: ClientMember!, other: String!): String! {
+    let mine = consumers(member.ref, true)
+    let theirs = consumers(other, false)
+    "the clients " + member.ref + " of " + mine.join(", ") + " and " + other + " of " + theirs.join(", ") +
+      " would both be shared as \"" + member.name + "\" in " + root + "/" + member.dir +
+      ": rename one of the modules, or declare one of them in a single scope, then run dagger generate again"
+  }
+
+  """
+  The module name of a declared target, read the way generation reads it.
+  """
+  let nameOf(ref: String!): String! {
+    if (ref.hasPrefix("/")) {
+      ws.moduleSource(ref).moduleName rescue { err: Error! => "" }
+    } else {
+      moduleSource(ref).moduleName rescue { err: Error! => "" }
+    }
+  }
+
+  """
+  ClientMember.dir, for a name.
+  """
+  let dirOf(name: String!): String! {
+    name.toLower.replace("_", "-").replace(".", "-")
+  }
+
+  """
+  The release another scope generates for, as the config sets it.
+  """
+  let releaseOf(peer: String!): String! {
+    PythonSdk().targetVersionOf(ScopeSettings(ws: ws, path: peer).string("targetVersion"))
+  }
+
+  """
+  The shared root another scope puts shared clients in, as the config sets it.
+  """
+  let rootOf(peer: String!): String! {
+    Sharing(ws: ws, scope: peer, setting: ScopeSettings(ws: ws, path: peer).string("sharedClientsPath"), mode: "", active: true).root
+      rescue { err: Error! => "an invalid sharedClientsPath" }
+  }
+
+  """
+  The workspace without the shared members that are left over: a member no
+  scope that can import it declares any more, a member written under the
+  name its module had before, and a member where an earlier root put it.
+  Each consumer deletes the same ones, which the engine folds into one. A
+  member stays while a project that no `dagger generate` reconciles still
+  imports it: a scope that lost its last client to a hand edit of dagger.toml
+  is not generated again, and would keep a path source to nothing.
+  """
+  pub cleaned(target: Workspace!, shared: [ClientMember!]!, declared: [ClientMember!]!): Workspace! {
+    let underRoot = existing.filter { found =>
+      let mine = shared.find { member => member.ref == found.ref }
+      if (mine == null) {
+        consumers(found.ref, false).length == 0
+      } else {
+        root + "/" + mine.dir != found.dir
+      }
+    }
+    let moved = imported.filter { found =>
+      found.dir.hasPrefix(root + "/") == false and
+        (declared.any { member => member.ref == found.ref } or consumers(found.ref, false).length == 0)
+    }
+    (underRoot + moved)
+      .map { found => found.dir }
+      .uniq
+      .filter { dir => strayReferrers(dir).length == 0 }
+      .reduce(target) { ws, dir => ws.withoutDirectory("/" + dir) }
+  }
+
+  """
+  The projects that import a shared member and that `dagger generate` does
+  not generate.
+  """
+  let strayReferrers(dir: String!): [String!]! {
+    PyprojectHelper().tool
+      .withDirectory("/tree", ws.directory("/", include: ["**/pyproject.toml"], exclude: ["**/.git", "**/.venv", "**/node_modules"], gitignore: true))
+      .withExec(["pyproject", "referrers", "/tree", dir])
+      .stdout
+      .split("\n")
+      .filter { project => project != "" and project != scope and configured.contains(project) == false }
+  }
+
+  """
+  A path in a scope file, from the scope, as a path from the workspace root,
+  "." for the root, or empty when it leaves the workspace or is absolute.
+  """
+  let joined(base: String!, path: String!): String! {
+    if (path.hasPrefix("/")) {
+      ""
+    } else {
+      let start = if (base == ".") { [] :: [String!]! } else { base.split("/") }
+      let parts = path.split("/").reduce(start) { parts, part =>
+        if (part == "" or part == ".") {
+          parts
+        } else if (part == "..") {
+          if (parts.length == 0 or parts[parts.length - 1] == "\n") { parts + ["\n"] } else { parts.dropLast(1) }
+        } else {
+          parts + [part]
+        }
+      }
+      if (parts.contains("\n")) { "" } else if (parts.length == 0) { "." } else { parts.join("/") }
+    }
+  }
+
+  let normalized(path: String!): String! {
+    let trimmed = path.trimPrefix("./").trimPrefix("/").trimSuffix("/")
+    if (trimmed == "") { "." } else { trimmed }
+  }
+}
+
+"""
+Whether the module at a workspace path builds with uv from its scope file,
+which reads the path source of a shared client: not pip (`use-uv = false`),
+which reads no uv sources, nor uv from a requirements.lock without a
+uv.lock, which installs what the lock names and nothing the sources add.
+"""
+let buildsWithUv(ws: Workspace!, path: String!): Boolean! {
+  let at = if (path == ".") { "" } else { path + "/" }
+  let files = ws.directory("/", include: [at + "pyproject.toml", at + "uv.lock", at + "requirements.lock"])
+  let useUv = if (files.exists(at + "pyproject.toml")) {
+    PyprojectHelper().tool
+      .withFile("/work/pyproject.toml", files.file(at + "pyproject.toml"))
+      .withExec(["pyproject", "get-use-uv", "/work/pyproject.toml"], expect: ReturnType.ANY)
+      .stdout != "false"
+  } else {
+    true
+  }
+  useUv and (files.exists(at + "requirements.lock") == false or files.exists(at + "uv.lock"))
+}
+
+"""
+One client the workspace config declares.
+"""
+type SharedDeclaration {
+  pub scope: String!
+  pub ref: String!
+}
+
+"""
+A shared member in the tree: its directory from the workspace root, and the
+target its descriptor names.
+"""
+type SharedMember {
+  pub dir: String!
+  pub ref: String!
+}
+
+"""
+A scope's settings as `dagger generate` applies them: what the scope's own
+settings in dagger.toml record, or else the SDK module's. The SDK's own
+fields hold them only for the scope being generated.
+"""
+type ScopeSettings {
+  let ws: Workspace!
+  let path: String!
+
+  pub string(key: String!): String! {
+    let recorded = ws.sdk(name: currentModule.name).scopeSetting(path: "/" + path, key: key)
+    if (recorded == null) {
+      moduleSetting(key)
+    } else {
+      recorded.asString rescue { err: Error! => (recorded.contents :: String!) }
+    }
+  }
+
+  pub boolean(key: String!): Boolean! {
+    let recorded = ws.sdk(name: currentModule.name).scopeSetting(path: "/" + path, key: key)
+    if (recorded == null) {
+      moduleSetting(key) == "true"
+    } else {
+      recorded.asBoolean
+    }
+  }
+
+  """
+  The SDK module's setting in dagger.toml, or empty when unset.
+  """
+  let moduleSetting(key: String!): String! {
+    let sdk = ws.sdk(name: currentModule.name).name
+    let module = ws.configRead(key: "sdks." + sdk + ".module") rescue { err: Error! => currentModule.name }
+    ws.configRead(key: "modules." + module + ".settings." + key) rescue { err: Error! => "" }
+  }
+}
