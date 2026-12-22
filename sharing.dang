@@ -154,11 +154,17 @@ type Sharing {
   """
   pub isShared(member: ClientMember!, eligible: Boolean!): Boolean! {
     enabled and eligible and fits and
-      (consumers(keyOf(member), true).length >= 2 or wasShared(member.ref))
+      (consumers(keyOf(member), true).length >= 2 or wasShared(keyOf(member)))
   }
 
-  let wasShared(ref: String!): Boolean! {
-    existing.any { shared => shared.ref == ref } or imported.any { shared => shared.ref == ref }
+  """
+  Whether the scope imports a shared client of its record already: its own
+  scope file says so, whichever version the record resolved to then. Only
+  its own file counts, as only the scope wrote it: a shared member of
+  another record that resolves to the same ref is not the scope's.
+  """
+  let wasShared(key: String!): Boolean! {
+    imported.any { shared => resolves(key, shared.ref) }
   }
 
   """
@@ -198,6 +204,23 @@ type Sharing {
   """
   let users(ref: String!): [String!]! {
     eligiblePeers(declarations.filter { d => resolves(d.ref, ref) and d.scope != scope })
+  }
+
+  """
+  The other scopes whose record is not key and resolves to a shared member's
+  ref: a member that a record of the scope resolves to is still theirs too.
+  A record that resolves to another version now holds no other target.
+  """
+  let otherHolders(ref: String!, key: String!): [String!]! {
+    eligiblePeers(declarations.filter { d => resolves(d.ref, ref) and d.ref != key and d.scope != scope })
+  }
+
+  """
+  Whether a shared member holds the target of one of the scope's records,
+  at any version, and of no other record.
+  """
+  let holdsMine(found: SharedMember!, key: String!): Boolean! {
+    resolves(key, found.ref) and otherHolders(found.ref, key).length == 0
   }
 
   let eligiblePeers(found: [SharedDeclaration!]!): [String!]! {
@@ -321,9 +344,13 @@ type Sharing {
         raise at + "/ exists and is not a generated client; " + named + " is generated there: move it away, " +
           "or set sharedClientsPath to another directory, then run dagger generate again"
       }
+      # The member there may hold the scope's own record at the version it
+      # resolved to before, which this generation updates: only another
+      # record that still resolves to it holds another target.
       let held = if (there.exists(at + "/pyproject.toml")) { targetRef(at) } else { "" }
-      if (held != "" and held != member.ref and users(held).length > 0) {
-        raise collision(member, held, users(held))
+      let holders = if (held == "" or held == member.ref) { [] :: [String!]! } else { otherHolders(held, keyOf(member)) }
+      if (holders.length > 0) {
+        raise collision(member, held, holders)
       }
       let keys = names.map { mine => keyOf(mine) }
       let rivals = declarations
@@ -390,8 +417,10 @@ type Sharing {
   is not generated again, and would keep a path source to nothing.
   """
   pub cleaned(target: Workspace!, shared: [ClientMember!]!, declared: [ClientMember!]!): Workspace! {
+    # A member of the scope's own record is the scope's at any version: the
+    # one at the member's directory is written over, any other goes.
     let underRoot = existing.filter { found =>
-      let mine = shared.find { member => member.ref == found.ref }
+      let mine = shared.find { member => holdsMine(found, keyOf(member)) }
       if (mine == null) {
         users(found.ref).length == 0
       } else {
@@ -400,7 +429,7 @@ type Sharing {
     }
     let moved = imported.filter { found =>
       found.dir.hasPrefix(root + "/") == false and
-        (declared.any { member => member.ref == found.ref } or users(found.ref).length == 0)
+        (declared.any { member => holdsMine(found, keyOf(member)) } or users(found.ref).length == 0)
     }
     (underRoot + moved)
       .map { found => found.dir }
