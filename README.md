@@ -550,8 +550,10 @@ member of the workspace.
 
 - The same target is the same local module path, or the same Git ref, as
   `dagger.toml` records it: two scopes that record `github.com/org/mod` share
-  its client, which binds the version the ref resolved to, while one that
-  records `github.com/org/mod@main` has a client of its own.
+  its client, which binds the version the ref resolved to and follows it when
+  `dagger module client update` or `dagger lock update` moves it, while a
+  scope that records a version, `github.com/org/mod@main` or even the one the
+  other record resolves to, has a client of its own.
 - A shared client stays shared while a scope still declares its target, even a
   single one. The generation of the last scope that drops it deletes it.
 - A scope shares a client only when it can import one from outside it: it
