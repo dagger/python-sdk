@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -740,6 +741,129 @@ mine = { path = "../mine" }
 	got := mustEdit(t, src, edit)
 	if want := strings.Replace(scopeTemplate, "dagger-clients-core = { workspace = true }\n", "dagger-clients-core = { workspace = true }\nmine = { path = \"../mine\" }\n", 1); got != want {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// A client other scopes share is no member: its source is a path to it, and
+// moving between a member and a path source in either direction leaves the
+// file the other edit would write.
+func TestEditScopeMovesAClientToASharedPathAndBack(t *testing.T) {
+	local := mustEdit(t, scopeTemplate, withLinter())
+	shared := coreOnly()
+	shared.Stale = []string{"clients/linter"}
+	shared.PathSources = []pathSource{{Name: "dagger-clients-linter", Path: "../.dagger/clients/python/linter"}}
+	shared.Dependencies = append(shared.Dependencies, "dagger-clients-linter")
+	want := `[project]
+name = "my-module"
+version = "0.1.0"
+requires-python = ">=3.14"
+dependencies = ["dagger-io", "dagger-clients-core", "dagger-clients-linter"]
+
+[build-system]
+requires = ["uv_build>=0.8.4,<0.12.0"]
+build-backend = "uv_build"
+
+[tool.uv.workspace]
+members = ["sdk", "clients/core"]
+
+[tool.uv.sources]
+dagger-io = { workspace = true }
+dagger-clients-core = { workspace = true }
+dagger-clients-linter = { path = "../.dagger/clients/python/linter", editable = true }
+`
+	got := mustEdit(t, local, shared)
+	if got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+	if again := mustEdit(t, got, shared); again != got {
+		t.Errorf("a second edit changed the file:\n%s", again)
+	}
+	if fresh := mustEdit(t, scopeTemplate, shared); fresh != want {
+		t.Errorf("a scope that never had the client got:\n%s\nwant:\n%s", fresh, want)
+	}
+	moved := shared
+	moved.PathSources = []pathSource{{Name: "dagger-clients-linter", Path: "../shared/linter"}}
+	if got := mustEdit(t, want, moved); got != strings.Replace(want, "../.dagger/clients/python/linter", "../shared/linter", 1) {
+		t.Errorf("the path did not follow the shared location:\n%s", got)
+	}
+	back := withLinter()
+	if got := mustEdit(t, want, back); got != local {
+		t.Errorf("moving back got:\n%s\nwant:\n%s", got, local)
+	}
+	gone := coreOnly()
+	if got := mustEdit(t, want, gone); got != scopeTemplate {
+		t.Errorf("removing the shared client got:\n%s\nwant:\n%s", got, scopeTemplate)
+	}
+}
+
+func TestEditScopeWritesAPathSourceInTheFilesStyle(t *testing.T) {
+	src := `[project]
+name = "my-module"
+dependencies = ["dagger-io", "dagger-clients-core", "dagger-clients-linter"]
+
+[tool.uv.workspace]
+members = ["sdk", "clients/core", "clients/linter"]
+
+[tool.uv.sources.dagger-io]
+workspace = true
+
+[tool.uv.sources.dagger-clients-core]
+workspace = true
+
+[tool.uv.sources.dagger-clients-linter]
+workspace = true
+`
+	edit := coreOnly()
+	edit.Stale = []string{"clients/linter"}
+	edit.PathSources = []pathSource{{Name: "dagger-clients-linter", Path: "../shared/linter"}}
+	edit.Dependencies = append(edit.Dependencies, "dagger-clients-linter")
+	got := mustEdit(t, src, edit)
+	want := strings.Replace(src, `members = ["sdk", "clients/core", "clients/linter"]`, `members = ["sdk", "clients/core"]`, 1)
+	want = strings.Replace(want, "[tool.uv.sources.dagger-clients-linter]\nworkspace = true\n", "[tool.uv.sources.dagger-clients-linter]\npath = \"../shared/linter\"\neditable = true\n", 1)
+	if got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+	if again := mustEdit(t, got, edit); again != got {
+		t.Errorf("a second edit changed the file:\n%s", again)
+	}
+
+	dotted := `[project]
+name = "my-module"
+dependencies = ["dagger-clients-core"]
+
+[tool.uv.workspace]
+members = ["sdk", "clients/core"]
+
+[tool.uv.sources]
+dagger-io.workspace = true
+dagger-clients-core.workspace = true
+dagger-clients-linter.workspace = true
+`
+	got = mustEdit(t, dotted, edit)
+	if !strings.Contains(got, "dagger-clients-linter = { path = \"../shared/linter\", editable = true }\n") || strings.Contains(got, "dagger-clients-linter.workspace") {
+		t.Errorf("a dotted source was not written as the path source:\n%s", got)
+	}
+}
+
+func TestEditScopeRefusesABadPathSourceFlag(t *testing.T) {
+	file := t.TempDir() + "/pyproject.toml"
+	if err := os.WriteFile(file, []byte(scopeTemplate), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := run([]string{"edit-scope", file, "--path-source", "dagger-clients-x"})
+	if err == nil || !strings.Contains(err.Error(), "NAME=PATH") {
+		t.Errorf("got %v, want a refusal of a --path-source without a path", err)
+	}
+	if err := run([]string{"edit-scope", file, "--member", "sdk", "--member", "clients/core", "--source", "dagger-io", "--source", "dagger-clients-core",
+		"--dependency", "dagger-clients-core", "--dependency", "dagger-clients-x", "--path-source", "dagger-clients-x=../shared/x"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "dagger-clients-x = { path = \"../shared/x\", editable = true }\n") {
+		t.Errorf("the flag did not write the path source:\n%s", data)
 	}
 }
 

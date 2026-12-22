@@ -14,13 +14,70 @@ import (
 // scopeEdit is what the SDK owns in a scope pyproject.toml: the workspace
 // members it generates, their sources, and the generated distributions the
 // project depends on. Stale names the members generation made before and
-// removes now; GlobalClient nil leaves the flag as it is.
+// removes now; GlobalClient nil leaves the flag as it is. Sources resolve to
+// workspace members; PathSources to a client other scopes share, outside the
+// scope, which is no member of it.
 type scopeEdit struct {
 	Members      []string
 	Stale        []string
 	Sources      []string
+	PathSources  []pathSource
 	Dependencies []string
 	GlobalClient *bool
+}
+
+// pathSource is an editable path source: a distribution and the directory,
+// relative to the scope, that holds it.
+type pathSource struct {
+	Name string
+	Path string
+}
+
+// sourceNames are the owned sources the edit keeps, of either kind.
+func (e scopeEdit) sourceNames() []string {
+	names := slices.Clone(e.Sources)
+	for _, p := range e.PathSources {
+		names = append(names, p.Name)
+	}
+	return names
+}
+
+// pathOf is the path a source must name, and whether it is a path source.
+func (e scopeEdit) pathOf(name string) (string, bool) {
+	for _, p := range e.PathSources {
+		if normalizeDistribution(p.Name) == normalizeDistribution(name) {
+			return p.Path, true
+		}
+	}
+	return "", false
+}
+
+// sourceInline is the inline table the source of name is written as.
+func (e scopeEdit) sourceInline(name string) string {
+	if path, ok := e.pathOf(name); ok {
+		return "{ path = " + quote(path) + ", editable = true }"
+	}
+	return "{ workspace = true }"
+}
+
+// sourceBody is the body of a [tool.uv.sources.<name>] table for the source.
+func (e scopeEdit) sourceBody(name string) string {
+	if path, ok := e.pathOf(name); ok {
+		return "path = " + quote(path) + "\neditable = true"
+	}
+	return "workspace = true"
+}
+
+// sourceIs reports whether a parsed source is exactly the one the edit wants
+// for name: a workspace source, or the editable path source.
+func (e scopeEdit) sourceIs(name string, source map[string]any) bool {
+	if path, ok := e.pathOf(name); ok {
+		p, _ := source["path"].(string)
+		editable, _ := source["editable"].(bool)
+		return p == path && editable && len(source) == 2
+	}
+	workspace, _ := source["workspace"].(bool)
+	return workspace && len(source) == 1
 }
 
 // ownedMember reports whether generation may remove a workspace member. The
@@ -81,7 +138,7 @@ func editScope(src []byte, edit scopeEdit) ([]byte, error) {
 	d := &document{text: string(src)}
 
 	d.editArray("tool.uv.workspace", "members", edit.Members, edit.ownedMember, normalizeMember, true)
-	d.editSources(edit.Sources)
+	d.editSources(edit)
 	if d.section("project") != nil {
 		d.editArray("project", "dependencies", edit.Dependencies, ownedDependency, dependencyName, false)
 	} else if groups := strs(table(doc, "dependency-groups")["dev"]); edit.pins() != nil || contains(groups, coreName, dependencyName) {
@@ -133,14 +190,14 @@ func checkScope(out []byte, edit scopeEdit) error {
 		return fail("[tool.uv.workspace] members " + err.Error() + ". " + workspaceForm + regenerate)
 	}
 	sources := table(uv, "sources")
-	for _, name := range edit.Sources {
+	for _, name := range edit.sourceNames() {
 		source, _ := sources[name].(map[string]any)
-		if workspace, _ := source["workspace"].(bool); !workspace || len(source) != 1 {
-			return fail("[tool.uv.sources] lacks " + name + " = { workspace = true }. Write " + sourcesForm + regenerate)
+		if !edit.sourceIs(name, source) {
+			return fail("[tool.uv.sources] lacks " + name + " = " + edit.sourceInline(name) + ". Write " + sourcesForm + regenerate)
 		}
 	}
 	for name := range sources {
-		if ownedSource(normalizeDistribution(name)) && !contains(edit.Sources, name, normalizeDistribution) {
+		if ownedSource(normalizeDistribution(name)) && !contains(edit.sourceNames(), name, normalizeDistribution) {
 			return fail("[tool.uv.sources] keeps " + name + ". Write " + sourcesForm + regenerate)
 		}
 	}
@@ -838,13 +895,14 @@ func stringValue(seg string) (string, bool) {
 	return "", false
 }
 
-// editSources points every owned source at the workspace, drops the owned
-// ones that are gone, and keeps the user's. A source is a key of
-// [tool.uv.sources] or a table of its own, [tool.uv.sources.<name>], which is
-// how a file re-marshaled by a TOML library writes it; a new source follows
-// the file's style.
-func (d *document) editSources(want []string) {
-	tables := d.editSourceTables(want)
+// editSources points every owned source at the workspace, or at the shared
+// client a path source names, drops the owned ones that are gone, and keeps
+// the user's. A source is a key of [tool.uv.sources] or a table of its own,
+// [tool.uv.sources.<name>], which is how a file re-marshaled by a TOML
+// library writes it; a new source follows the file's style.
+func (d *document) editSources(edit scopeEdit) {
+	want := edit.sourceNames()
+	tables := d.editSourceTables(edit)
 
 	var stale []int
 	var keep, present []string
@@ -872,11 +930,13 @@ func (d *document) editSources(want []string) {
 		}
 		for _, key := range dottedNames {
 			lines := dotted[normalizeDistribution(key)]
-			if len(lines) == 1 && isWorkspaceLine(d.text[lines[0].start:lines[0].end]) {
+			_, isPath := edit.pathOf(key)
+			if !isPath && len(lines) == 1 && isWorkspaceLine(d.text[lines[0].start:lines[0].end]) {
 				present = append(present, key)
 				continue
 			}
-			// Any other field: the source is written again, inline.
+			// Any other field, or a path source: the source is written
+			// again, inline.
 			for _, l := range lines {
 				stale = append(stale, l.start)
 			}
@@ -889,8 +949,8 @@ func (d *document) editSources(want []string) {
 	}
 	for _, key := range keep {
 		kv := d.findKey(d.section(sourcesTable), key)
-		if !isWorkspaceSource(d.text[kv.valueStart:kv.valueEnd]) {
-			d.replace(kv.valueStart, kv.valueEnd, "{ workspace = true }")
+		if !edit.sourceIs(key, parseInline(d.text[kv.valueStart:kv.valueEnd])) {
+			d.replace(kv.valueStart, kv.valueEnd, edit.sourceInline(key))
 		}
 	}
 	present = append(present, keep...)
@@ -899,10 +959,10 @@ func (d *document) editSources(want []string) {
 			continue
 		}
 		if d.section(sourcesTable) == nil && len(tables) > 0 {
-			d.appendSourceTable(w)
+			d.appendSourceTable(w, edit.sourceBody(w))
 			continue
 		}
-		d.insertLine(d.ensureSection(sourcesTable), w+" = { workspace = true }")
+		d.insertLine(d.ensureSection(sourcesTable), w+" = "+edit.sourceInline(w))
 	}
 }
 
@@ -916,8 +976,8 @@ func sourceTableName(sec section) (string, bool) {
 // editSourceTables applies editSources to the sources written as tables, one
 // edit at a time because each moves the offsets after it, and returns the
 // names of every source table left.
-func (d *document) editSourceTables(want []string) []string {
-	for d.editOneSourceTable(want) {
+func (d *document) editSourceTables(edit scopeEdit) []string {
+	for d.editOneSourceTable(edit) {
 	}
 	var names []string
 	for _, sec := range d.sections() {
@@ -928,13 +988,13 @@ func (d *document) editSourceTables(want []string) []string {
 	return names
 }
 
-func (d *document) editOneSourceTable(want []string) bool {
+func (d *document) editOneSourceTable(edit scopeEdit) bool {
 	for _, sec := range d.sections() {
 		name, ok := sourceTableName(sec)
 		if !ok || !ownedSource(normalizeDistribution(name)) {
 			continue
 		}
-		if !contains(want, name, normalizeDistribution) {
+		if !contains(edit.sourceNames(), name, normalizeDistribution) {
 			// The comments stay: those at its end belong to the next table.
 			kept := ""
 			for _, l := range d.lines(&sec) {
@@ -947,10 +1007,10 @@ func (d *document) editOneSourceTable(want []string) bool {
 			return true
 		}
 		body := d.text[sec.bodyStart:sec.bodyEnd]
-		if !isWorkspaceTable(body) {
+		if !edit.sourceIs(name, parseTable(body)) {
 			// The blank lines that part it from the next table stay.
 			end := sec.bodyStart + len(strings.TrimRight(body, " \t\r\n"))
-			d.replace(sec.bodyStart, end, "workspace = true")
+			d.replace(sec.bodyStart, end, edit.sourceBody(name))
 			return true
 		}
 	}
@@ -959,31 +1019,41 @@ func (d *document) editOneSourceTable(want []string) bool {
 
 // appendSourceTable adds a source table after the last one, before the blank
 // lines that part it from what follows.
-func (d *document) appendSourceTable(name string) {
+func (d *document) appendSourceTable(name, body string) {
 	var last section
 	for _, sec := range d.sections() {
 		if _, ok := sourceTableName(sec); ok {
 			last = sec
 		}
 	}
-	body := d.text[last.bodyStart:last.bodyEnd]
-	at := last.bodyStart + len(strings.TrimRight(body, " \t\r\n"))
+	lastBody := d.text[last.bodyStart:last.bodyEnd]
+	at := last.bodyStart + len(strings.TrimRight(lastBody, " \t\r\n"))
 	if at < len(d.text) && d.text[at] == '\n' {
 		at++
 	} else {
 		d.text = d.text[:at] + "\n" + d.text[at:]
 		at++
 	}
-	d.text = d.text[:at] + "\n[" + sourcesTable + "." + name + "]\nworkspace = true\n" + d.text[at:]
+	d.text = d.text[:at] + "\n[" + sourcesTable + "." + name + "]\n" + body + "\n" + d.text[at:]
 }
 
-func isWorkspaceTable(body string) bool {
+// parseTable reads a table body, or nil when it does not parse.
+func parseTable(body string) map[string]any {
 	var source map[string]any
 	if err := toml.Unmarshal([]byte(body), &source); err != nil {
-		return false
+		return nil
 	}
-	workspace, _ := source["workspace"].(bool)
-	return workspace && len(source) == 1
+	return source
+}
+
+// parseInline reads an inline table value, or nil when it is none.
+func parseInline(value string) map[string]any {
+	var parsed map[string]any
+	if err := toml.Unmarshal([]byte("x = "+value), &parsed); err != nil {
+		return nil
+	}
+	source, _ := parsed["x"].(map[string]any)
+	return source
 }
 
 const keyPart = `(?:"[^"]*"|'[^']*'|[A-Za-z0-9_-]+)`
@@ -1012,16 +1082,6 @@ func isWorkspaceLine(text string) bool {
 		return workspace && len(source) == 1
 	}
 	return false
-}
-
-func isWorkspaceSource(value string) bool {
-	var parsed map[string]any
-	if err := toml.Unmarshal([]byte("x = "+value), &parsed); err != nil {
-		return false
-	}
-	source, _ := parsed["x"].(map[string]any)
-	workspace, _ := source["workspace"].(bool)
-	return workspace && len(source) == 1
 }
 
 // editGlobalClient writes or clears [tool.dagger] global-client, pruning a
