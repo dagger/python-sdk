@@ -111,7 +111,7 @@ type Scope {
     if (isModule) {
       # No member starts with a newline, so a leading one marks the refusal.
       let read = pythonSdkRuntime.scopeMembers(file).join("\n") rescue {
-        err: Error => "\n" + err.message
+        err: Error! => "\n" + err.message
       }
       let uvReads = PyprojectHelper().tool
         .withFile(toolPath, file)
@@ -487,7 +487,7 @@ type Scope {
   and its pin.
   """
   let workspaceCommit: String! {
-    ws.git.head.commit rescue { err: Error => "" }
+    ws.git.head.commit rescue { err: Error! => "" }
   }
 
   """
@@ -660,7 +660,7 @@ type Scope {
       .withExec(["uv", "pip", "install", "--no-deps", "--target", "/published", pin(sdkDistribution), pin(coreDistribution)])
       .directory("/published")
       .sync rescue {
-        err: Error => raise path + " needs " + pin(sdkDistribution) + " and " + pin(coreDistribution) +
+        err: Error! => raise path + " needs " + pin(sdkDistribution) + " and " + pin(coreDistribution) +
           ", which cannot be installed from PyPI: " + err.message + ". To generate the libraries instead, " + generateRemedy
       }
   }
@@ -730,7 +730,7 @@ type Scope {
   """
   let checkClientLoads(member: ClientMember!, schema: File!): Void {
     schema.size rescue {
-      err: Error => raise clientLoadMessage(member, err.message)
+      err: Error! => raise clientLoadMessage(member, err.message)
     }
     null
   }
@@ -767,7 +767,7 @@ type Scope {
       .directory(member.source.sourceRootSubpath)
       .file("dagger-module.toml")
       .contents rescue {
-        err: Error => ""
+        err: Error! => ""
       }
     if (manifest == "") { "" } else { ManifestToml(manifest).entrypointSource }
   }

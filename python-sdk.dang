@@ -254,13 +254,14 @@ type PythonSdk {
   names none, or null for a ref of another repository.
   """
   let gitSelector(ref: String!, cloneRef: String!): String {
+    let hash = "#" # just a quick hack to fix syntax colors
     let repo = withoutURLScheme(cloneRef)
     let path = withoutURLScheme(ref)
     let rest = path.trimPrefix(repo)
-    if (path.hasPrefix(repo) == false or (rest != "" and rest.hasPrefix("/") == false and rest.hasPrefix("@") == false and rest.hasPrefix("#") == false)) {
+    if (path.hasPrefix(repo) == false or (rest != "" and rest.hasPrefix("/") == false and rest.hasPrefix("@") == false and rest.hasPrefix(hash) == false)) {
       null
-    } else if (rest.hasPrefix("#")) {
-      rest.trimPrefix("#").split(":", limit: 2)[0] ?? ""
+    } else if (rest.hasPrefix(hash)) {
+      rest.trimPrefix(hash).split(":", limit: 2)[0] ?? ""
     } else {
       rest.split("@", limit: 2)[1] ?? ""
     }
@@ -362,7 +363,7 @@ type PythonSdk {
     } else {
       let value = config.field([key])
       value.asString rescue {
-        err: Error => value.field(["source"]).asString
+        err: Error! => value.field(["source"]).asString
       }
     }
   }
@@ -733,7 +734,7 @@ type PythonSdk {
     # generates the scope itself, so a module generated directly reads them.
     let settings = ws.sdk(name: currentModule.name)
     let recorded = settings.scopeSetting(path: "/" + modPath, key: "targetVersion")
-    let setting = if (recorded == null) { targetVersion } else { recorded.asString rescue { err: Error => (recorded.contents :: String!) } }
+    let setting = if (recorded == null) { targetVersion } else { recorded.asString rescue { err: Error! => (recorded.contents :: String!) } }
     checkTarget(moduleSubject(ws, modPath), setting)
     checkEngineVersion(moduleSubject(ws, modPath), scopeEngineVersion(ws, modPath))
     let libraries = settings.scopeSetting(path: "/" + modPath, key: "generateLibraries")

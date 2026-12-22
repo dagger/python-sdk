@@ -10,3 +10,18 @@ check.skip = ["*"]
 
 [sdks.python]
 module = "python-sdk"
+
+[modules.dang-sdk]
+source = "dagger.io/sdk/dang"
+
+[sdks.dang]
+module = "dang-sdk"
+
+[sdks.dang.scopes."runtime"]
+is-module = true
+name = "python-sdk-runtime"
+
+[sdks.dang.scopes.".dagger/modules/e2e"]
+is-module = true
+name = "e2e"
+clients = ["github.com/dagger/python/pytest@8836aab1dc2278078c7ef7464f79d3d343da6f20", ".", "./runtime"]
