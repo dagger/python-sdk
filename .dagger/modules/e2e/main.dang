@@ -3706,6 +3706,75 @@ type E2e {
   }
 
   """
+  A scope file with no [project], the root of a virtual workspace, installs
+  its members and its dev group: a client it shares is no member, so it is
+  required there, where the locked install and the import find it, and the
+  requirement goes with the shared client, leaving the user's own entries.
+  """
+  pub sharedClientsVirtualRootCheck(ws: Workspace!): Void @check {
+    let virtualRoot = "[tool.uv.workspace]\nmembers = []\n\n[dependency-groups]\ndev = [\"packaging\"]\n"
+    let tree = sharedTree(ws, sharedHead() + sharedScope("v"))
+      .withNewFile("v/pyproject.toml", virtualRoot)
+      .withNewFile("v/uv.lock", "version = 1\nrequires-python = \">=3.11\"\n")
+    let dep = sharedDep(tree)
+    let local = sharedRun(publishedSdk, tree.asWorkspace, "v", dep)
+    assertNotContains(local.file("/v/pyproject.toml").contents, "\"dagger-clients-client-dep\"", "a client that is a member of the root was required in its dev group")
+    let importer = "import dagger_clients.client_dep as c; print(c.__file__)"
+    let both = local.withNewFile("/dagger.toml", sharedHead() + sharedScope("v") + sharedScope("a"))
+    let shared = folded(both, [sharedRun(publishedSdk, both, "v", dep), sharedRun(publishedSdk, both, "a", dep)])
+    let file = shared.file("/v/pyproject.toml").contents
+    assertContainsAll(file, ["\"packaging\"", "\"dagger-clients-client-dep\"", sharedDepSource + "../" + sharedDepMember + "\", editable = true }"])
+    assertContains(shared.file("/v/uv.lock").contents, "source = { editable = \"../" + sharedDepMember + "\" }", "the lock does not take the client from the shared root")
+    # A root that names no Python is locked on the floor, which it syncs on.
+    let imported = sdkBase("3.11")
+      .withDirectory("/w", shared.directory("/", exclude: ["dep"]))
+      .withWorkdir("/w/v")
+      .withExec(["uv", "sync", "--locked"])
+      .withExec([".venv/bin/python", "-c", importer])
+      .stdout
+    assertContains(imported, "/.dagger/clients/python/client-dep/", "the virtual root did not import its shared client: " + imported)
+
+    let none = shared.withNewFile("/dagger.toml", sharedHead() + sharedScope("v", targets: []) + sharedScope("a", targets: []))
+    let gone = folded(none, [sharedRun(publishedSdk, none, "v", []), sharedRun(publishedSdk, none, "a", [])])
+    assertNotContains(gone.file("/v/pyproject.toml").contents, "client-dep", "the virtual root kept its requirement of a client it no longer has")
+    assertContains(gone.file("/v/pyproject.toml").contents, "\"packaging\"", "the user's own dev requirement went with the shared client")
+    null
+  }
+
+  """
+  A Git target recorded without a version, as `dagger module client add`
+  records one, is shared by the scopes that record it so, though the client
+  binds the version it resolved to. A record that names another version is
+  another target, and stays in its scope.
+  """
+  pub sharedClientsGitCheck(ws: Workspace!): Void @check {
+    let bare = "github.com/dagger/sdk-helpers"
+    let atMain = bare + "@main"
+    let tree = sharedTree(ws, sharedHead() + sharedScope("a", targets: [bare]) + sharedScope("b", targets: [bare]) + sharedScope("g", targets: [atMain]))
+    let base = tree.asWorkspace
+    let resolved = moduleSource(bare)
+    let shared = folded(base, [
+      sharedRun(publishedSdk, base, "a", [resolved]),
+      sharedRun(publishedSdk, base, "b", [resolved]),
+      sharedRun(publishedSdk, base, "g", [moduleSource(atMain)]),
+    ])
+    let member = sharedRoot + "/sdk-helpers"
+    assert(shared.directory("/").exists(member + "/pyproject.toml"), "two scopes that record a Git target without a version did not share its client")
+    assertContains(shared.file("/" + member + "/src/dagger_clients/sdk_helpers/_target.py").contents, "REF = \"" + resolved.asString + "\"", "the shared client does not bind the version its target resolved to")
+    ["a", "b"].each { scope =>
+      assert(shared.directory("/" + scope).exists("clients") == false, scope + " kept a client of its own")
+    }
+    assert(shared.directory("/g").exists("clients/sdk-helpers/pyproject.toml"), "a scope that records another version shared the client")
+    let again = folded(shared, [
+      sharedRun(publishedSdk, shared, "a", [resolved]),
+      sharedRun(publishedSdk, shared, "b", [resolved]),
+      sharedRun(publishedSdk, shared, "g", [moduleSource(atMain)]),
+    ])
+    assert(again.changes(shared).isEmpty, "a second generation changed the shared Git client: " + again.changes(shared).modifiedPaths.join(", "))
+    null
+  }
+
+  """
   A shared client stays shared while a scope that can import it declares
   its target: a scope that drops the target loses only its own entries, and
   the last scope keeps importing the shared client. When that one drops it,
