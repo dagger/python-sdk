@@ -3744,33 +3744,54 @@ type E2e {
   """
   A Git target recorded without a version, as `dagger module client add`
   records one, is shared by the scopes that record it so, though the client
-  binds the version it resolved to. A record that names another version is
-  another target, and stays in its scope.
+  binds the version it resolved to. A record that names a version is another
+  target, even the version the other record resolves to, and stays in its
+  scope, generation after generation. When the record resolves to another
+  version, as `dagger module client update` and `dagger lock update` make it,
+  the shared client follows, for two scopes and for the last one that keeps
+  it.
   """
   pub sharedClientsGitCheck(ws: Workspace!): Void @check {
     let bare = "github.com/dagger/sdk-helpers"
-    let atMain = bare + "@main"
-    let tree = sharedTree(ws, sharedHead() + sharedScope("a", targets: [bare]) + sharedScope("b", targets: [bare]) + sharedScope("g", targets: [atMain]))
-    let base = tree.asWorkspace
     let resolved = moduleSource(bare)
+    let exact = resolved.asString
+    let tree = sharedTree(ws, sharedHead() + sharedScope("a", targets: [bare]) + sharedScope("b", targets: [bare]) + sharedScope("g", targets: [exact]))
+    let base = tree.asWorkspace
     let shared = folded(base, [
       sharedRun(publishedSdk, base, "a", [resolved]),
       sharedRun(publishedSdk, base, "b", [resolved]),
-      sharedRun(publishedSdk, base, "g", [moduleSource(atMain)]),
+      sharedRun(publishedSdk, base, "g", [moduleSource(exact)]),
     ])
     let member = sharedRoot + "/sdk-helpers"
+    let target = "/" + member + "/src/dagger_clients/sdk_helpers/_target.py"
     assert(shared.directory("/").exists(member + "/pyproject.toml"), "two scopes that record a Git target without a version did not share its client")
-    assertContains(shared.file("/" + member + "/src/dagger_clients/sdk_helpers/_target.py").contents, "REF = \"" + resolved.asString + "\"", "the shared client does not bind the version its target resolved to")
+    assertContains(shared.file(target).contents, "REF = \"" + exact + "\"", "the shared client does not bind the version its target resolved to")
     ["a", "b"].each { scope =>
       assert(shared.directory("/" + scope).exists("clients") == false, scope + " kept a client of its own")
     }
-    assert(shared.directory("/g").exists("clients/sdk-helpers/pyproject.toml"), "a scope that records another version shared the client")
+    assert(shared.directory("/g").exists("clients/sdk-helpers/pyproject.toml"), "a scope that records the version shared the client of the record without one")
     let again = folded(shared, [
       sharedRun(publishedSdk, shared, "a", [resolved]),
       sharedRun(publishedSdk, shared, "b", [resolved]),
-      sharedRun(publishedSdk, shared, "g", [moduleSource(atMain)]),
+      sharedRun(publishedSdk, shared, "g", [moduleSource(exact)]),
     ])
     assert(again.changes(shared).isEmpty, "a second generation changed the shared Git client: " + again.changes(shared).modifiedPaths.join(", "))
+
+    # The record resolved to an older commit first, then to the latest.
+    let older = moduleSource(bare, refPin: "64645f1967d3dba6fce951dd61ae4acd8d9b0861")
+    let pair = sharedTree(ws, sharedHead() + sharedScope("a", targets: [bare]) + sharedScope("b", targets: [bare])).asWorkspace
+    let before = folded(pair, [sharedRun(publishedSdk, pair, "a", [older]), sharedRun(publishedSdk, pair, "b", [older])])
+    assertContains(before.file(target).contents, "PIN = \"" + older.pin + "\"", "the shared client was not generated at the older commit")
+    let updated = folded(before, [sharedRun(publishedSdk, before, "a", [resolved]), sharedRun(publishedSdk, before, "b", [resolved])])
+    assertContains(updated.file(target).contents, "REF = \"" + exact + "\"", "the shared client did not follow its record to the latest version")
+    ["a", "b"].each { scope =>
+      assert(updated.directory("/" + scope).exists("clients") == false, scope + " took the client back when its record moved")
+    }
+    let lone = before.withNewFile("/dagger.toml", sharedHead() + sharedScope("a", targets: [bare]) + sharedScope("b", targets: []))
+    let alone = folded(lone, [sharedRun(publishedSdk, lone, "a", [older]), sharedRun(publishedSdk, lone, "b", [])])
+    let moved = sharedRun(publishedSdk, alone, "a", [resolved])
+    assertContains(moved.file(target).contents, "REF = \"" + exact + "\"", "the shared client a lone scope keeps did not follow its record")
+    assert(moved.directory("/a").exists("clients") == false, "a lone scope took the client back when its record moved")
     null
   }
 
