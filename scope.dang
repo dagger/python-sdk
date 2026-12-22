@@ -877,6 +877,10 @@ type Scope {
       .withMountedCache("/root/.cache/uv", cacheVolume("python-sdk-uv"))
       .withEnvVariable("UV_LINK_MODE", "copy")
       .withEnvVariable("UV_COMPILE_BYTECODE", "1")
+      # By default uv allows 60s for each bytecode compile worker to start and
+      # for each file to compile, and fails the install if any one takes
+      # longer. Allow more time for slow worker startup or compilation.
+      .withEnvVariable("UV_COMPILE_BYTECODE_TIMEOUT", "600")
       .withDirectory("/sdk", codegenSource)
       .withWorkdir("/sdk")
   }
