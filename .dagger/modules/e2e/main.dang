@@ -13,8 +13,6 @@ type E2e {
 
   let publishedSdk: PythonSDK! { pythonSdk(generateLibraries: false) }
 
-  let olderSdk: PythonSDK! { pythonSdk(generateLibraries: false, targetVersion: "v1.0.0-beta.30") }
-
   let fixtureRoot: String! = ".dagger/modules/e2e/fixtures"
   let outputRoot: String! = ".dagger/modules/e2e/out"
 
@@ -1896,17 +1894,16 @@ type E2e {
       assert(pythonSdk.targetRefusal("module \"m\"", setting) == "", "the targeted release was refused as \"" + setting + "\": " + pythonSdk.targetRefusal("module \"m\"", setting))
     }
 
-    # The target is a v1.0.0 prerelease below beta.100. Identifiers compare as
-    # numbers, so beta.100 is later than it and beta.9 is below the floor,
-    # where text order would say the opposite.
-    let later = [target + ".1", target.split("-")[0] ?? "", "v1.0.0-beta.100", "1.0.0-beta.100", "v1.0.0-beta.100+0123abcd"]
+    # A prerelease comes before its release, so beta.9 and beta.100 are below
+    # the floor, where text order would say the opposite.
+    let later = ["v1.0.1", "1.0.1", "v1.0.1+0123abcd", "v1.1.0"]
     later.each { setting =>
       let said = pythonSdk.targetRefusal("module \"m\"", setting)
       assertContains(said, "pins targetVersion " + pythonSdk.targetVersionOf(setting) + ", which is later than " + target, "targetVersion " + setting + " was not refused as later than the targeted release: " + said)
     }
-    ["v1.0.0-beta.9", "1.0.0-beta.9"].each { setting =>
+    ["v1.0.0-beta.9", "1.0.0-beta.9", "v1.0.0-beta.100"].each { setting =>
       let said = pythonSdk.targetRefusal("module \"m\"", setting)
-      assertContains(said, "pins targetVersion v1.0.0-beta.9, which is below " + floor, "targetVersion " + setting + " was not refused as below the floor: " + said)
+      assertContains(said, "pins targetVersion " + pythonSdk.targetVersionOf(setting) + ", which is below " + floor, "targetVersion " + setting + " was not refused as below the floor: " + said)
     }
     null
   }
@@ -1930,7 +1927,7 @@ type E2e {
     let ran = cli(initialized, ["-m", path, "call", "container", "file", "--path", "/etc/alpine-release", "contents"]).stdout
     assert(ran.trimSpace != "", "the module did not run")
 
-    let later = target + ".1"
+    let later = "v1.0.1"
     let refused = playground(ws)
       .withExec(["dagger", "module", "init", "python", "--auto-apply", "--name", "target-cli-later", "--path", ".dagger/modules/target-cli-later", "--target-version", later], experimentalPrivilegedNesting: true, expect: ReturnType.FAILURE)
       .stderr
@@ -1946,7 +1943,7 @@ type E2e {
 
     let configDir = "target-cli-config"
     let nestedPath = ".dagger/modules/target-cli-nested"
-    let nestedConfig = "[modules.python-sdk]\nsource = \"..\"\ncheck.skip = [\"*\"]\n\n[sdks.python]\nmodule = \"python-sdk\"\n"
+    let nestedConfig = "[modules.python-sdk]\nsource = \"..\"\ncheck.skip = [\"*\"]\nsettings.generateLibraries = true\n\n[sdks.python]\nmodule = \"python-sdk\"\n"
     let nested = playgroundOf(playgroundTree(ws).withNewFile(configDir + "/dagger.toml", nestedConfig))
       .withWorkdir(playgroundRoot + "/" + configDir)
     let nestedPinned = cli(nested, ["module", "init", "python", "--auto-apply", "--name", "target-cli-nested", "--path", "../" + nestedPath, "--target-version", "v" + floorVersion])
@@ -2081,10 +2078,6 @@ type E2e {
     let globalOff = regenerate(publishedSdk, unflagged, tomlGenerateModulePath, name)
     assertPublishedTree(globalOff, tomlGenerateModulePath)
     assert(globalOff.directory(root).exists("clients") == false, "an empty clients/ was left behind")
-
-    # The releases before the first that publishes its libraries.
-    let older = regenerate(olderSdk, on, tomlGenerateModulePath, name)
-    assertScopeTree(older, tomlGenerateModulePath)
     null
   }
 
@@ -2192,10 +2185,10 @@ type E2e {
     assertPublishedTree(own, tomlGenerateModulePath)
     assertContains(cli(playground(own), ["-m", tomlGenerateModulePath, "call", "hello"]).stdout, "hello", "the module did not run on its own runtime")
 
-    let refused = publishedOnOwnRuntime(ws, "v1.0.0-beta.9999").directory("/" + tomlGenerateModulePath).digest rescue {
+    let refused = publishedOnOwnRuntime(ws, "v1.0.1").directory("/" + tomlGenerateModulePath).digest rescue {
       err: Error! => err.message
     }
-    assertContains(refused, "declares engineVersion v1.0.0-beta.9999, which is later than " + target, "a runtime on a release this SDK does not generate for was generated: " + refused)
+    assertContains(refused, "declares engineVersion v1.0.1, which is later than " + target, "a runtime on a release this SDK does not generate for was generated: " + refused)
 
     let scope = outputRoot + "/published-runtime"
     let fresh = pythonSdk(generateLibraries: false, legacyRuntime: true).generateScope(ws.withNewDirectory("/" + scope, directory).withWorkdir(scope), isModule: true, name: "published-runtime", clients: []).withWorkdir(".")
@@ -2373,7 +2366,7 @@ type E2e {
   The oldest release a targetVersion pin may name, the SDK's engine floor. Its
   engine image carries its CLI, and git.
   """
-  let floorVersion: String! = "1.0.0-beta.26"
+  let floorVersion: String! = "1.0.0"
   let floorImage: String! { "registry.dagger.io/engine:v" + floorVersion }
 
   """

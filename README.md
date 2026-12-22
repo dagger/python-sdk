@@ -3,7 +3,7 @@
 > [!NOTE]
 >
 > By default, this version of `dagger.io/sdk/python` targets Dagger engine
-> `v1.0.0-beta.34`. See
+> `v1.0.0`. See
 > [The engine release a module targets](#the-engine-release-a-module-targets).
 
 A Dagger module for managing Dagger modules that use the Python SDK.
@@ -109,7 +109,7 @@ resolves to the runtime built into the engine (`dagger/dagger`'s
 
 ## The engine release a module targets
 
-Each release of this SDK targets one engine release, `v1.0.0-beta.34` today.
+Each release of this SDK targets one engine release, `v1.0.0` today.
 That release, or the one the setting below pins, is what the SDK generates
 for and announces:
 
@@ -132,7 +132,7 @@ for and announces:
 
 The scope setting `targetVersion`, under
 `[sdks.python.scopes."<module path>".settings]` in `dagger.toml`, pins the
-release, from `v1.0.0-beta.26` to the targeted release;
+release, from `v1.0.0` to the targeted release;
 `dagger module init python --target-version <release>` writes it. Any other
 value stops generation before it writes anything, with a message that names
 the module and says why.
@@ -145,7 +145,7 @@ its `pyproject.toml` and in each client's, or in `[dependency-groups]` `dev`
 when the file has no `[project]` table:
 
 ```toml
-dependencies = ["dagger-io==1.0.0-beta.34", "dagger-clients-core==1.0.0-beta.34"]
+dependencies = ["dagger-io==1.0.0", "dagger-clients-core==1.0.0"]
 ```
 
 The code this SDK generates, the clients and the entrypoint, is only
@@ -244,7 +244,7 @@ publishes, which builds this one:
 ```toml
 # <module>/dagger-module.toml
 name = "my-module"
-engineVersion = "v1.0.0-beta.34"
+engineVersion = "v1.0.0"
 include = ["../shared-package"]
 
 [runtime]
@@ -281,7 +281,7 @@ dang = "2.1"
 
 [imports]
   [imports.Dagger]
-    dagger = "v1.0.0-beta.34"
+    dagger = "v1.0.0"
 ```
 
 Generation loads an existing `sdk/entrypoint/dang.toml` through sdk-helpers,
@@ -449,7 +449,7 @@ are persisted on the scope:
 dagger module init python --name my-module --template empty
 dagger module init python --name my-module --legacy-runtime
 dagger module init python --name my-module --generate-libraries
-dagger module init python --name my-module --target-version v1.0.0-beta.34
+dagger module init python --name my-module --target-version v1.0.0
 dagger module init python --name my-module \
     --python-version 3.13 \
     --use-uv=false \
