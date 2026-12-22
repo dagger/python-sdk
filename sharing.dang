@@ -36,11 +36,11 @@ type Sharing {
   """
   Whether the scope's build reads a client from outside the scope: a scope
   without a module, or a module on the entrypoint generated into it that
-  builds with uv. Its libraries are the other condition, which the scope
-  itself knows.
+  builds with uv and loads the shared root with its files. Its libraries are
+  the other condition, which the scope itself knows.
   """
   let fits: Boolean! {
-    mode == "" or (mode == "generated" and buildsWithUv(ws, scope))
+    mode == "" or (mode == "generated" and buildsWithUv(ws, scope) and contextHolds(ws, scope, root))
   }
 
   """
@@ -154,7 +154,7 @@ type Sharing {
   """
   pub isShared(member: ClientMember!, eligible: Boolean!): Boolean! {
     enabled and eligible and fits and
-      (consumers(member.ref, true).length >= 2 or wasShared(member.ref))
+      (consumers(keyOf(member), true).length >= 2 or wasShared(member.ref))
   }
 
   let wasShared(ref: String!): Boolean! {
@@ -162,16 +162,49 @@ type Sharing {
   }
 
   """
-  The scopes that can import the client of a target and declare it, the
-  scope being generated first when it is one of them.
+  A client's target as the scope's config records it, which is how every
+  scope's generation compares it with the others'. The client binds a Git
+  target by the ref the engine resolved, which names the version a ref
+  without one resolved to (github.com/org/mod@v1.2.3 for github.com/org/mod),
+  so the scope's own record is matched to it, and every scope that records the
+  same ref resolves it alike through the workspace lock.
   """
-  pub consumers(ref: String!, mine: Boolean!): [String!]! {
-    let others = declarations
-      .filter { d => d.ref == ref and d.scope != scope }
+  pub keyOf(member: ClientMember!): String! {
+    let mine = declarations.find { d => d.scope == scope and resolves(d.ref, member.ref) }
+    if (mine == null) { member.ref } else { mine.ref }
+  }
+
+  """
+  Whether a target as the config records it is the one a descriptor names:
+  the same, or a Git ref without a version that resolved to it.
+  """
+  let resolves(recorded: String!, ref: String!): Boolean! {
+    recorded == ref or ref.hasPrefix(recorded + "@") or ref.hasPrefix(recorded + "#")
+  }
+
+  """
+  The scopes that can import the client of a target and declare it, as the
+  config records it, the scope being generated first when it is one of them.
+  """
+  pub consumers(key: String!, mine: Boolean!): [String!]! {
+    (if (mine) { [scope] } else { [] :: [String!]! }) +
+      eligiblePeers(declarations.filter { d => d.ref == key and d.scope != scope })
+  }
+
+  """
+  The other scopes that can import a shared member and declare the target its
+  descriptor names, under any record that resolves to it. Read where a member
+  may be deleted, so it rather counts one scope too many than one too few.
+  """
+  let users(ref: String!): [String!]! {
+    eligiblePeers(declarations.filter { d => resolves(d.ref, ref) and d.scope != scope })
+  }
+
+  let eligiblePeers(found: [SharedDeclaration!]!): [String!]! {
+    found
       .map { d => d.scope }
       .uniq
-      .filter { peer => PythonSdk().sharesClients(ws, peer) }
-    (if (mine) { [scope] } else { [] :: [String!]! }) + others
+      .filter { peer => PythonSdk().sharesClients(ws, peer, root) }
   }
 
   """
@@ -266,9 +299,9 @@ type Sharing {
   """
   pub check(shared: [ClientMember!]!, release: String!, names: [ClientMember!]!): Void {
     shared.each { member =>
-      let users = consumers(member.ref, true)
-      let peers = users.filter { peer => peer != scope }
-      let named = "the client \"" + member.name + "\" that " + users.join(", ") + " share"
+      let sharers = consumers(keyOf(member), true)
+      let peers = sharers.filter { peer => peer != scope }
+      let named = "the client \"" + member.name + "\" that " + sharers.join(", ") + " share"
       let releases = peers.filter { peer => releaseOf(peer) != release }
       if (releases.length > 0) {
         raise named + " would be generated for different releases (" +
@@ -289,27 +322,27 @@ type Sharing {
           "or set sharedClientsPath to another directory, then run dagger generate again"
       }
       let held = if (there.exists(at + "/pyproject.toml")) { targetRef(at) } else { "" }
-      if (held != "" and held != member.ref and consumers(held, false).length > 0) {
-        raise collision(member, held)
+      if (held != "" and held != member.ref and users(held).length > 0) {
+        raise collision(member, held, users(held))
       }
+      let keys = names.map { mine => keyOf(mine) }
       let rivals = declarations
         .map { d => d.ref }
         .uniq
-        .filter { ref => ref != member.ref and names.any { mine => mine.ref == ref } == false }
+        .filter { ref => keys.contains(ref) == false }
         .filter { ref => declarations.filter { d => d.ref == ref }.map { d => d.scope }.uniq.length >= 2 }
         .filter { ref => dirOf(nameOf(ref)) == member.dir and consumers(ref, false).length >= 2 }
       if (rivals.length > 0) {
-        raise collision(member, rivals[0] ?? "")
+        let rival = rivals[0] ?? ""
+        raise collision(member, rival, consumers(rival, false))
       }
       null
     }
     null
   }
 
-  let collision(member: ClientMember!, other: String!): String! {
-    let mine = consumers(member.ref, true)
-    let theirs = consumers(other, false)
-    "the clients " + member.ref + " of " + mine.join(", ") + " and " + other + " of " + theirs.join(", ") +
+  let collision(member: ClientMember!, other: String!, theirs: [String!]!): String! {
+    "the clients " + keyOf(member) + " of " + consumers(keyOf(member), true).join(", ") + " and " + other + " of " + theirs.join(", ") +
       " would both be shared as \"" + member.name + "\" in " + root + "/" + member.dir +
       ": rename one of the modules, or declare one of them in a single scope, then run dagger generate again"
   }
@@ -360,14 +393,14 @@ type Sharing {
     let underRoot = existing.filter { found =>
       let mine = shared.find { member => member.ref == found.ref }
       if (mine == null) {
-        consumers(found.ref, false).length == 0
+        users(found.ref).length == 0
       } else {
         root + "/" + mine.dir != found.dir
       }
     }
     let moved = imported.filter { found =>
       found.dir.hasPrefix(root + "/") == false and
-        (declared.any { member => member.ref == found.ref } or consumers(found.ref, false).length == 0)
+        (declared.any { member => member.ref == found.ref } or users(found.ref).length == 0)
     }
     (underRoot + moved)
       .map { found => found.dir }
@@ -435,6 +468,31 @@ let buildsWithUv(ws: Workspace!, path: String!): Boolean! {
     true
   }
   useUv and (files.exists(at + "requirements.lock") == false or files.exists(at + "uv.lock"))
+}
+
+"""
+Whether the engine loads a directory with the module at a workspace path,
+which a module needs to build with a library outside it: the module's
+context, the Git repository above the module, holds it. Without a
+repository, or a module source the workspace cannot load, it does not.
+"""
+let contextHolds(ws: Workspace!, path: String!, dir: String!): Boolean! {
+  let found = ws.moduleSource(if (path == ".") { "/" } else { "/" + path }).sourceRootSubpath rescue { err: Error! => "\n" }
+  if (found == "\n") {
+    false
+  } else {
+    let sub = found.trimPrefix("./").trimPrefix("/").trimSuffix("/")
+    let context = if (sub == "" or sub == ".") {
+      path
+    } else if (sub == path) {
+      "."
+    } else if (path.hasSuffix("/" + sub)) {
+      path.trimSuffix("/" + sub)
+    } else {
+      path
+    }
+    context == "." or dir == context or dir.hasPrefix(context + "/")
+  }
 }
 
 """

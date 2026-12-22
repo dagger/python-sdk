@@ -255,13 +255,14 @@ type PythonSdk {
   }
 
   """
-  Whether another scope can import a client that scopes share, by the
-  settings the workspace config records for it: it depends on the published
-  libraries, and a module among them runs on the entrypoint generated into it
-  and builds with uv. A scope that cannot keeps its own copy of the client,
-  and does not count toward sharing it.
+  Whether another scope can import a client that scopes share at root, by
+  the settings the workspace config records for it: it depends on the
+  published libraries, and a module among them runs on the entrypoint
+  generated into it, builds with uv and loads root with its files. A scope
+  that cannot keeps its own copy of the client, and does not count toward
+  sharing it.
   """
-  let sharesClients(ws: Workspace!, path: String!): Boolean! {
+  let sharesClients(ws: Workspace!, path: String!, root: String!): Boolean! {
     let scope = normalizePath(path)
     let settings = ScopeSettings(ws: ws, path: scope)
     let isModule = ws.sdk(name: currentModule.name).modules.{{source}}.any { module => normalizePath(module.source) == scope }
@@ -285,7 +286,8 @@ type PythonSdk {
       libraries == false and Releases().publishesLibraries(target)
     }
     published and (isModule == false or
-      (entrypointModeWith(ws, scope, settings.boolean("legacyRuntime")) == generatedMode and buildsWithUv(ws, scope)))
+      (entrypointModeWith(ws, scope, settings.boolean("legacyRuntime")) == generatedMode and buildsWithUv(ws, scope) and
+        contextHolds(ws, scope, root)))
   }
 
   """
