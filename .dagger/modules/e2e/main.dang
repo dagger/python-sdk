@@ -7,8 +7,8 @@ type E2e {
   checks cover its sdk/, unless a check asks for the published ones. It takes
   the place of the dependency's constructor in this type.
   """
-  let pythonSdk(template: String! = "default", pythonVersion: String! = "", useUv: Boolean! = true, baseImage: String! = "", legacyRuntime: Boolean! = false, targetVersion: String! = "", generateLibraries: Boolean! = true): PythonSDK! {
-    newPythonSdk(template, pythonVersion, useUv, baseImage, legacyRuntime, targetVersion, generateLibraries)
+  let pythonSdk(template: String! = "default", pythonVersion: String! = "", useUv: Boolean! = true, baseImage: String! = "", legacyRuntime: Boolean! = false, targetVersion: String! = "", generateLibraries: Boolean! = true, sharedClientsPath: String! = ""): PythonSDK! {
+    newPythonSdk(template, pythonVersion, useUv, baseImage, legacyRuntime, targetVersion, generateLibraries, sharedClientsPath)
   }
 
   let publishedSdk: PythonSDK! { pythonSdk(generateLibraries: false) }
@@ -3558,11 +3558,483 @@ type E2e {
     }
     null
   }
+
+  let sharedRoot: String! = ".dagger/clients/python"
+  let sharedDepMember: String! = sharedRoot + "/client-dep"
+  let sharedDepSource: String! = "dagger-clients-client-dep = { path = \""
+
+  """
+  The workspace config `dagger generate` reads in a workspace of shared
+  clients: this SDK installed as `python`, with the settings of its module.
+  """
+  let sharedHead(moduleSettings: String! = ""): String! {
+    "[modules.python-sdk]\nsource = \"python-sdk\"\n" + moduleSettings + "\n[sdks.python]\nmodule = \"python-sdk\"\n\n"
+  }
+
+  """
+  A scope of the config, its client targets and its own settings.
+  """
+  let sharedScope(scope: String!, targets: [String!]! = ["./dep"], settings: String! = ""): String! {
+    let entry = "[sdks.python.scopes.\"" + scope + "\"]\nclients = [" + targets.map { target => "\"" + target + "\"" }.join(", ") + "]\n\n"
+    if (settings == "") { entry } else { entry + "[sdks.python.scopes.\"" + scope + "\".settings]\n" + settings + "\n" }
+  }
+
+  """
+  Plain scopes beside a local target, client-dep, in a workspace of their own,
+  so that its config, not the checkout's, says which scopes declare what. The
+  generation of a scope reads the config of the workspace it is handed, as it
+  does under `dagger generate`.
+  """
+  let sharedTree(ws: Workspace!, config: String!): Directory! {
+    directory
+      .withNewFile("dagger.toml", config)
+      .withDirectory("dep", ws.directory("/" + clientDepPath))
+      .withNewFile("a/pyproject.toml", sharedProject("a"))
+      .withNewFile("b/pyproject.toml", sharedProject("b"))
+      .withNewFile("g/pyproject.toml", sharedProject("g"))
+      .withNewFile("nested/d/pyproject.toml", sharedProject("d"))
+  }
+
+  let sharedProject(name: String!): String! {
+    "[project]\nname = \"" + name + "\"\nversion = \"0.1.0\"\nrequires-python = \">=3.11\"\ndependencies = []\n"
+  }
+
+  let sharedDep(tree: Directory!): [ModuleSource!]! {
+    [tree.asModuleSource(sourceRootPath: "dep")]
+  }
+
+  """
+  One scope generated, as `dagger generate` hands it its clients.
+  """
+  let sharedRun(sdk: PythonSDK!, base: Workspace!, scope: String!, clients: [ModuleSource!]!): Workspace! {
+    sdk.generateScope(base.withWorkdir(scope), isModule: false, name: scope, clients: clients).withWorkdir(".")
+  }
+
+  """
+  Scopes generated as the engine runs them: each from the same workspace,
+  their changes folded in order.
+  """
+  let folded(base: Workspace!, runs: [Workspace!]!): Workspace! {
+    runs.reduce(base) { done, run => done.withChanges(run.changes(base)) }
+  }
+
+  """
+  a and nested/d sharing client-dep, which a declared alone first: the tree
+  the transition gives, with the tree before it and the client a had then.
+  """
+  let sharedPair(ws: Workspace!, sdk: PythonSDK!): Workspace! {
+    let tree = sharedTree(ws, sharedHead() + sharedScope("a"))
+      .withNewFile("nested/d/uv.lock", "version = 1\nrequires-python = \">=3.11\"\n")
+    let dep = sharedDep(tree)
+    let local = sharedRun(sdk, tree.asWorkspace, "a", dep)
+    let both = local.withNewFile("/dagger.toml", sharedHead() + sharedScope("a") + sharedScope("nested/d"))
+    folded(both, [sharedRun(sdk, both, "a", dep), sharedRun(sdk, both, "nested/d", dep)])
+  }
+
+  """
+  A client one scope declares stays as it was: generated into that scope, a
+  member of its workspace, byte for byte the tree generation writes where no
+  config names another scope, with nothing at the shared root. Two scopes
+  that declare different targets keep one client each.
+  """
+  pub sharedClientsLocalCheck(ws: Workspace!): Void @check {
+    let tree = sharedTree(ws, sharedHead() + sharedScope("a"))
+      .withDirectory("other", ws.directory("/" + clientDepPath))
+      .withNewFile("other/dagger-module.toml", "name = \"other-dep\"\n")
+      .withNewFile("other/main.dang", "type OtherDep {\n  pub greeting: String! { \"hello from the other\" }\n}\n")
+    let dep = sharedDep(tree)
+    let alone = sharedRun(publishedSdk, tree.asWorkspace, "a", dep)
+    # Without a config the SDK sees no other scope: the tree before shared clients.
+    let unconfigured = sharedRun(publishedSdk, tree.withoutFile("dagger.toml").asWorkspace, "a", dep)
+    assert(alone.directory("/a").digest == unconfigured.directory("/a").digest, "a client one scope declares was generated otherwise than with no other scope in sight")
+    assert(alone.directory("/").exists(".dagger") == false, "a client one scope declares was generated at the shared root")
+    assert(alone.directory("/a").exists(clientDepMember + "/pyproject.toml"), "the client one scope declares is not in that scope")
+    assertContainsAll(alone.file("/a/pyproject.toml").contents, ["\"clients/client-dep\"", "dagger-clients-client-dep = { workspace = true }"])
+
+    let config = sharedHead() + sharedScope("a") + sharedScope("b", targets: ["./other"])
+    let two = tree.withNewFile("dagger.toml", config).asWorkspace
+    let apart = folded(two, [sharedRun(publishedSdk, two, "a", dep), sharedRun(publishedSdk, two, "b", [tree.asModuleSource(sourceRootPath: "other")])])
+    assert(apart.directory("/").exists(".dagger") == false, "two scopes that declare different targets shared a client")
+    assert(apart.directory("/a").exists(clientDepMember), "a lost the client it alone declares")
+    assert(apart.directory("/b").exists("clients/other-dep"), "b lost the client it alone declares")
+    null
+  }
+
+  """
+  A second scope that declares a target one scope already declared shares
+  its client: the next generation writes one member at the shared root,
+  marked and skipped by ruff, takes the client out of both scopes, and
+  points each scope file at it by a path source from the scope, which the
+  lock takes it from. The shared member holds the very files of the client
+  the scope had, so the import is the same and the code needs no edit. A
+  second generation changes nothing, and the shared member is no scope.
+  """
+  pub sharedClientsCheck(ws: Workspace!): Void @check {
+    let tree = sharedTree(ws, sharedHead() + sharedScope("a"))
+    let local = sharedRun(publishedSdk, tree.asWorkspace, "a", sharedDep(tree))
+    let shared = sharedPair(ws, publishedSdk)
+    assert(shared.directory("/").exists(sharedDepMember + "/pyproject.toml"), "two scopes that declare one target did not share its client")
+    let member = shared.directory("/" + sharedDepMember)
+    assertContainsAll(member.file("pyproject.toml").contents, ["name = \"dagger-clients-client-dep\"", "generated = \"client\""] + publishedPins)
+    assertContains(member.file("ruff.toml").contents, ruffSkip, "ruff does not skip the shared client")
+    assertContains(member.file("src/dagger_clients/client_dep/_target.py").contents, "REF = \"/dep\"", "the shared client does not load its target by its path")
+    assert(member.digest == local.directory("/a/" + clientDepMember).digest, "the shared client is not the client the scope had")
+    ["a", "nested/d"].each { scope =>
+      assert(shared.directory("/" + scope).exists("clients") == false, scope + " kept a client of its own")
+      assertNotContains(shared.file("/" + scope + "/pyproject.toml").contents, "\"clients/client-dep\"", scope + " still names the client as a member")
+      assertContains(shared.file("/" + scope + "/pyproject.toml").contents, "\"dagger-clients-client-dep\"", scope + " does not depend on the shared client")
+    }
+    assertContains(shared.file("/a/pyproject.toml").contents, sharedDepSource + "../" + sharedDepMember + "\", editable = true }", "a does not import the shared client")
+    assertContains(shared.file("/nested/d/pyproject.toml").contents, sharedDepSource + "../../" + sharedDepMember + "\", editable = true }", "nested/d does not import the shared client")
+    assertContains(shared.file("/nested/d/uv.lock").contents, "source = { editable = \"../../" + sharedDepMember + "\" }", "the lock does not take the client from the shared root")
+
+    let dep = sharedDep(tree)
+    let again = folded(shared, [sharedRun(publishedSdk, shared, "a", dep), sharedRun(publishedSdk, shared, "nested/d", dep)])
+    assert(again.changes(shared).isEmpty, "a second generation changed the shared client: " + again.changes(shared).modifiedPaths.join(", "))
+
+    # The scope's code imports the client as before, from the shared member.
+    sdkBase("3.14")
+      .withDirectory("/w", shared.directory("/", exclude: ["dep"]))
+      .withWorkdir("/w/nested/d")
+      .withExec(["uv", "sync", "--locked"])
+      .withExec([".venv/bin/python", "-c", "from dagger_clients.client_dep import client_dep; import dagger_clients.client_dep as c; assert '/.dagger/clients/python/client-dep/' in c.__file__, c.__file__"])
+      .sync
+
+    assert(publishedSdk.findClientRoot(shared.withWorkdir("a")) == "a", "the scope no longer answers for itself")
+    assert(publishedSdk.findClientRoot(shared.withWorkdir(sharedDepMember + "/src/dagger_clients")) == null, "the shared client answered as a scope")
+    null
+  }
+
+  """
+  A scope file with no [project], the root of a virtual workspace, installs
+  its members and its dev group: a client it shares is no member, so it is
+  required there, where the locked install and the import find it, and the
+  requirement goes with the shared client, leaving the user's own entries.
+  """
+  pub sharedClientsVirtualRootCheck(ws: Workspace!): Void @check {
+    let virtualRoot = "[tool.uv.workspace]\nmembers = []\n\n[dependency-groups]\ndev = [\"packaging\"]\n"
+    let tree = sharedTree(ws, sharedHead() + sharedScope("v"))
+      .withNewFile("v/pyproject.toml", virtualRoot)
+      .withNewFile("v/uv.lock", "version = 1\nrequires-python = \">=3.11\"\n")
+    let dep = sharedDep(tree)
+    let local = sharedRun(publishedSdk, tree.asWorkspace, "v", dep)
+    assertNotContains(local.file("/v/pyproject.toml").contents, "\"dagger-clients-client-dep\"", "a client that is a member of the root was required in its dev group")
+    let importer = "import dagger_clients.client_dep as c; print(c.__file__)"
+    let both = local.withNewFile("/dagger.toml", sharedHead() + sharedScope("v") + sharedScope("a"))
+    let shared = folded(both, [sharedRun(publishedSdk, both, "v", dep), sharedRun(publishedSdk, both, "a", dep)])
+    let file = shared.file("/v/pyproject.toml").contents
+    assertContainsAll(file, ["\"packaging\"", "\"dagger-clients-client-dep\"", sharedDepSource + "../" + sharedDepMember + "\", editable = true }"])
+    assertContains(shared.file("/v/uv.lock").contents, "source = { editable = \"../" + sharedDepMember + "\" }", "the lock does not take the client from the shared root")
+    # A root that names no Python is locked on the floor, which it syncs on.
+    let imported = sdkBase("3.11")
+      .withDirectory("/w", shared.directory("/", exclude: ["dep"]))
+      .withWorkdir("/w/v")
+      .withExec(["uv", "sync", "--locked"])
+      .withExec([".venv/bin/python", "-c", importer])
+      .stdout
+    assertContains(imported, "/.dagger/clients/python/client-dep/", "the virtual root did not import its shared client: " + imported)
+
+    let none = shared.withNewFile("/dagger.toml", sharedHead() + sharedScope("v", targets: []) + sharedScope("a", targets: []))
+    let gone = folded(none, [sharedRun(publishedSdk, none, "v", []), sharedRun(publishedSdk, none, "a", [])])
+    assertNotContains(gone.file("/v/pyproject.toml").contents, "client-dep", "the virtual root kept its requirement of a client it no longer has")
+    assertContains(gone.file("/v/pyproject.toml").contents, "\"packaging\"", "the user's own dev requirement went with the shared client")
+    null
+  }
+
+  """
+  A Git target recorded without a version, as `dagger module client add`
+  records one, is shared by the scopes that record it so, though the client
+  binds the version it resolved to. A record that names a version is another
+  target, even the version the other record resolves to, and stays in its
+  scope, generation after generation. When the record resolves to another
+  version, as `dagger module client update` and `dagger lock update` make it,
+  the shared client follows, for two scopes and for the last one that keeps
+  it.
+  """
+  pub sharedClientsGitCheck(ws: Workspace!): Void @check {
+    let bare = "github.com/dagger/sdk-helpers"
+    let resolved = moduleSource(bare)
+    let exact = resolved.asString
+    let tree = sharedTree(ws, sharedHead() + sharedScope("a", targets: [bare]) + sharedScope("b", targets: [bare]) + sharedScope("g", targets: [exact]))
+    let base = tree.asWorkspace
+    let shared = folded(base, [
+      sharedRun(publishedSdk, base, "a", [resolved]),
+      sharedRun(publishedSdk, base, "b", [resolved]),
+      sharedRun(publishedSdk, base, "g", [moduleSource(exact)]),
+    ])
+    let member = sharedRoot + "/sdk-helpers"
+    let target = "/" + member + "/src/dagger_clients/sdk_helpers/_target.py"
+    assert(shared.directory("/").exists(member + "/pyproject.toml"), "two scopes that record a Git target without a version did not share its client")
+    assertContains(shared.file(target).contents, "REF = \"" + exact + "\"", "the shared client does not bind the version its target resolved to")
+    ["a", "b"].each { scope =>
+      assert(shared.directory("/" + scope).exists("clients") == false, scope + " kept a client of its own")
+    }
+    assert(shared.directory("/g").exists("clients/sdk-helpers/pyproject.toml"), "a scope that records the version shared the client of the record without one")
+    let again = folded(shared, [
+      sharedRun(publishedSdk, shared, "a", [resolved]),
+      sharedRun(publishedSdk, shared, "b", [resolved]),
+      sharedRun(publishedSdk, shared, "g", [moduleSource(exact)]),
+    ])
+    assert(again.changes(shared).isEmpty, "a second generation changed the shared Git client: " + again.changes(shared).modifiedPaths.join(", "))
+
+    # The record resolved to an older commit first, then to the latest.
+    let older = moduleSource(bare, refPin: "64645f1967d3dba6fce951dd61ae4acd8d9b0861")
+    let pair = sharedTree(ws, sharedHead() + sharedScope("a", targets: [bare]) + sharedScope("b", targets: [bare])).asWorkspace
+    let before = folded(pair, [sharedRun(publishedSdk, pair, "a", [older]), sharedRun(publishedSdk, pair, "b", [older])])
+    assertContains(before.file(target).contents, "PIN = \"" + older.pin + "\"", "the shared client was not generated at the older commit")
+    let updated = folded(before, [sharedRun(publishedSdk, before, "a", [resolved]), sharedRun(publishedSdk, before, "b", [resolved])])
+    assertContains(updated.file(target).contents, "REF = \"" + exact + "\"", "the shared client did not follow its record to the latest version")
+    ["a", "b"].each { scope =>
+      assert(updated.directory("/" + scope).exists("clients") == false, scope + " took the client back when its record moved")
+    }
+    let lone = before.withNewFile("/dagger.toml", sharedHead() + sharedScope("a", targets: [bare]) + sharedScope("b", targets: []))
+    let alone = folded(lone, [sharedRun(publishedSdk, lone, "a", [older]), sharedRun(publishedSdk, lone, "b", [])])
+    let moved = sharedRun(publishedSdk, alone, "a", [resolved])
+    assertContains(moved.file(target).contents, "REF = \"" + exact + "\"", "the shared client a lone scope keeps did not follow its record")
+    assert(moved.directory("/a").exists("clients") == false, "a lone scope took the client back when its record moved")
+    null
+  }
+
+  """
+  A shared client stays shared while a scope that can import it declares
+  its target: a scope that drops the target loses only its own entries, and
+  the last scope keeps importing the shared client. When that one drops it,
+  its generation deletes the shared member with the scope's entries, and the
+  scope's lock still syncs. A project no generation reconciles, such as a
+  scope whose last client went by a hand edit of dagger.toml, keeps the
+  shared member it still imports.
+  """
+  pub sharedClientsRemoveCheck(ws: Workspace!): Void @check {
+    let tree = sharedTree(ws, sharedHead() + sharedScope("a") + sharedScope("b"))
+      .withNewFile("a/uv.lock", "version = 1\nrequires-python = \">=3.11\"\n")
+    let dep = sharedDep(tree)
+    let base = tree.asWorkspace
+    let shared = folded(base, [sharedRun(publishedSdk, base, "a", dep), sharedRun(publishedSdk, base, "b", dep)])
+    assert(shared.directory("/").exists(sharedDepMember + "/pyproject.toml"), "two scopes did not share the client")
+
+    let dropped = shared.withNewFile("/dagger.toml", sharedHead() + sharedScope("a") + sharedScope("b", targets: []))
+    let one = folded(dropped, [sharedRun(publishedSdk, dropped, "a", dep), sharedRun(publishedSdk, dropped, "b", [])])
+    assert(one.directory("/").exists(sharedDepMember + "/pyproject.toml"), "the shared client went while a scope still declares it")
+    assert(one.directory("/a").exists("clients") == false, "the last scope that declares the client took it back")
+    assertContains(one.file("/a/pyproject.toml").contents, sharedDepSource + "../" + sharedDepMember, "the last scope no longer imports the shared client")
+    assertNotContains(one.file("/b/pyproject.toml").contents, "client-dep", "a scope that dropped the client kept its entries")
+    let still = folded(one, [sharedRun(publishedSdk, one, "a", dep), sharedRun(publishedSdk, one, "b", [])])
+    assert(still.changes(one).isEmpty, "a second generation moved the client a lone scope shares")
+
+    let none = one.withNewFile("/dagger.toml", sharedHead() + sharedScope("a", targets: []) + sharedScope("b", targets: []))
+    let gone = folded(none, [sharedRun(publishedSdk, none, "a", []), sharedRun(publishedSdk, none, "b", [])])
+    assert(gone.directory("/").exists(sharedDepMember) == false, "the shared client outlived the last scope that declares it")
+    assertNotContains(gone.file("/a/pyproject.toml").contents, "client-dep", "the last scope kept the entries of the shared client")
+    assertNotContains(gone.file("/a/uv.lock").contents, "client-dep", "the lock kept the shared client")
+    sdkBase("3.14")
+      .withDirectory("/w", gone.directory("/", exclude: ["dep"]))
+      .withWorkdir("/w/a")
+      .withExec(["uv", "sync", "--locked"])
+      .sync
+
+    let stray = none.withNewFile("/c/pyproject.toml", sharedProject("c") +
+      "\n[tool.uv.sources]\n" + sharedDepSource + "../" + sharedDepMember + "\", editable = true }\n")
+    let kept = folded(stray, [sharedRun(publishedSdk, stray, "a", []), sharedRun(publishedSdk, stray, "b", [])])
+    assert(kept.directory("/").exists(sharedDepMember + "/pyproject.toml"), "the shared client went while a project no generation reconciles imports it")
+    null
+  }
+
+  """
+  sharedClientsPath moves the shared clients at the next generation, for
+  the whole workspace, with the path sources that import them, and a client
+  only one scope still shares moves with them. A second generation changes
+  nothing. A path outside the workspace, and a scope that sets another
+  path than its peers, are refused before anything is written.
+  """
+  pub sharedClientsPathCheck(ws: Workspace!): Void @check {
+    let shared = sharedPair(ws, publishedSdk)
+    let dep = sharedDep(sharedTree(ws, ""))
+    let movedSdk = pythonSdk(generateLibraries: false, sharedClientsPath: "shared/py")
+    let config = sharedHead(moduleSettings: "settings.sharedClientsPath = \"shared/py\"\n") + sharedScope("a") + sharedScope("nested/d")
+    let setting = shared.withNewFile("/dagger.toml", config)
+    let moved = folded(setting, [sharedRun(movedSdk, setting, "a", dep), sharedRun(movedSdk, setting, "nested/d", dep)])
+    assert(moved.directory("/").exists(sharedDepMember) == false, "the shared client stayed where the setting no longer puts it")
+    assert(
+      moved.directory("/shared/py/client-dep").digest == shared.directory("/" + sharedDepMember).digest,
+      "the shared client did not move whole",
+    )
+    assertContains(moved.file("/a/pyproject.toml").contents, sharedDepSource + "../shared/py/client-dep\", editable = true }", "a does not import the moved client")
+    assertContains(moved.file("/nested/d/pyproject.toml").contents, sharedDepSource + "../../shared/py/client-dep\", editable = true }", "nested/d does not import the moved client")
+    assertContains(moved.file("/nested/d/uv.lock").contents, "source = { editable = \"../../shared/py/client-dep\" }", "the lock does not take the moved client")
+    let again = folded(moved, [sharedRun(movedSdk, moved, "a", dep), sharedRun(movedSdk, moved, "nested/d", dep)])
+    assert(again.changes(moved).isEmpty, "a second generation after the move changed the workspace")
+
+    # One scope left: it shares the client still, and takes it along.
+    let alone = shared.withNewFile("/dagger.toml", sharedHead() + sharedScope("a") + sharedScope("nested/d", targets: []))
+    let lone = folded(alone, [sharedRun(publishedSdk, alone, "a", dep), sharedRun(publishedSdk, alone, "nested/d", [])])
+    let loneSetting = lone.withNewFile("/dagger.toml", sharedHead(moduleSettings: "settings.sharedClientsPath = \"shared/py\"\n") + sharedScope("a") + sharedScope("nested/d", targets: []))
+    let loneMoved = sharedRun(movedSdk, loneSetting, "a", dep)
+    assert(loneMoved.directory("/").exists("shared/py/client-dep/pyproject.toml"), "a client one scope still shares did not move")
+    assert(loneMoved.directory("/").exists(sharedDepMember) == false, "a client one scope still shares stayed behind")
+    assert(loneMoved.directory("/a").exists("clients") == false, "a client one scope still shares went back into the scope")
+
+    [
+      ["/shared", "sharedClientsPath \"/shared\" is absolute"],
+      ["../shared", "sharedClientsPath \"../shared\" leaves the workspace"],
+      [".", "sharedClientsPath \".\" names the workspace root"],
+      ["a/clients", "sharedClientsPath \"a/clients\" is inside a, where the scope's own members go"],
+    ].each { case =>
+      let path = case[0] ?? ""
+      let said = sharedRun(pythonSdk(generateLibraries: false, sharedClientsPath: path), shared, "a", dep).cwd rescue { err: Error! => err.message }
+      assertContains(said, case[1] ?? "", "sharedClientsPath " + path + " was not refused: " + said)
+    }
+    let override = shared.withNewFile("/dagger.toml", sharedHead() + sharedScope("a") + sharedScope("nested/d", settings: "sharedClientsPath = \"elsewhere\"\n"))
+    let disagreed = sharedRun(publishedSdk, override, "a", dep).cwd rescue { err: Error! => err.message }
+    assertContainsAll(disagreed, [
+      "the client \"client-dep\" that a, nested/d share would be generated in different directories (a: " + sharedRoot + ", nested/d: elsewhere)",
+      "sharedClientsPath applies to the whole workspace",
+    ])
+    null
+  }
+
+  """
+  Generation refuses, before it writes anything, a directory at the shared
+  path that is no generated client, consumers that generate for different
+  releases, and two shared targets that would land in one directory, and
+  names the scopes.
+  """
+  pub sharedClientsRefusalsCheck(ws: Workspace!): Void @check {
+    let tree = sharedTree(ws, sharedHead() + sharedScope("a") + sharedScope("b"))
+    let dep = sharedDep(tree)
+    let mine = tree.withNewFile(sharedDepMember + "/notes.txt", "mine\n").asWorkspace
+    let userDir = sharedRun(publishedSdk, mine, "a", dep).cwd rescue { err: Error! => err.message }
+    assertContains(userDir, sharedDepMember + "/ exists and is not a generated client; the client \"client-dep\" that a, b share is generated there", "a directory of the user's at the shared path was not refused: " + userDir)
+
+    let releases = tree.withNewFile("dagger.toml", sharedHead() + sharedScope("a") + sharedScope("b", settings: "targetVersion = \"v1.0.0-beta.40\"\n")).asWorkspace
+    let disagreed = sharedRun(publishedSdk, releases, "a", dep).cwd rescue { err: Error! => err.message }
+    assertContainsAll(disagreed, [
+      "the client \"client-dep\" that a, b share would be generated for different releases (a: " + pythonSdk.targetVersionOf("") + ", b: v1.0.0-beta.40)",
+      "set targetVersion",
+    ])
+
+    let twins = tree
+      .withDirectory("other/dep", ws.directory("/" + clientDepPath))
+      .withNewFile("dagger.toml", sharedHead() + sharedScope("a") + sharedScope("b") + sharedScope("g", targets: ["./other/dep"]) + sharedScope("nested/d", targets: ["./other/dep"]))
+    let collided = sharedRun(publishedSdk, twins.asWorkspace, "a", dep).cwd rescue { err: Error! => err.message }
+    assertContains(collided, "the clients /dep of a, b and /other/dep of g, nested/d would both be shared as \"client-dep\" in " + sharedDepMember, "two targets of one name were not refused: " + collided)
+
+    # Once one of them is shared, the other is refused at the member it would
+    # replace, while a scope still declares the target it holds, even one.
+    let held = folded(tree.asWorkspace, [sharedRun(publishedSdk, tree.asWorkspace, "a", dep), sharedRun(publishedSdk, tree.asWorkspace, "b", dep)])
+      .withDirectory("/other/dep", ws.directory("/" + clientDepPath))
+      .withNewFile("/dagger.toml", sharedHead() + sharedScope("a") + sharedScope("g", targets: ["./other/dep"]) + sharedScope("nested/d", targets: ["./other/dep"]))
+    let replacing = sharedRun(publishedSdk, held, "g", [held.directory("/").asModuleSource(sourceRootPath: "other/dep")]).cwd rescue { err: Error! => err.message }
+    assertContains(replacing, "the clients /other/dep of g, nested/d and /dep of a would both be shared as \"client-dep\"", "a target that would replace a shared client of another was not refused: " + replacing)
+    null
+  }
+
+  """
+  A scope that cannot import a client from outside it keeps its own and does
+  not count toward sharing one: a scope that generates its libraries, and a
+  module on a runtime of its own, which keeps its runtime and its client.
+  The scopes that can, share the client beside them.
+  """
+  pub sharedClientsIneligibleCheck(ws: Workspace!): Void @check {
+    let generated = "generateLibraries = true\n"
+    let tree = sharedTree(ws, sharedHead() + sharedScope("a") + sharedScope("g", settings: generated))
+      .withNewFile("m/dagger-module.toml", "name = \"m\"\nengineVersion = \"v1.0.0\"\n\n[runtime]\nsource = \"github.com/someone/python-runtime@v1\"\n")
+      .withNewFile("m/pyproject.toml", sharedProject("m"))
+      .withNewFile("m/src/m/__init__.py", "")
+    let dep = sharedDep(tree)
+    let base = tree.asWorkspace
+    let librariesSdk = pythonSdk(generateLibraries: true)
+    let counted = folded(base, [sharedRun(publishedSdk, base, "a", dep), sharedRun(librariesSdk, base, "g", dep)])
+    assert(counted.directory("/").exists(".dagger") == false, "a scope that generates its libraries counted toward sharing")
+    assert(counted.directory("/a").exists(clientDepMember), "a lost its client")
+    assert(counted.directory("/g").exists(clientDepMember), "g lost its client")
+
+    let config = sharedHead() + sharedScope("a") + sharedScope("b") + sharedScope("g", settings: generated) +
+      "[sdks.python.scopes.\"m\"]\nis-module = true\nname = \"m\"\nclients = [\"./dep\"]\n\n"
+    let mixed = counted.withNewFile("/dagger.toml", config)
+    let module = publishedSdk.generateScope(mixed.withWorkdir("m"), isModule: true, name: "m", clients: dep).withWorkdir(".")
+    let shared = folded(mixed, [
+      sharedRun(publishedSdk, mixed, "a", dep),
+      sharedRun(publishedSdk, mixed, "b", dep),
+      sharedRun(librariesSdk, mixed, "g", dep),
+      module,
+    ])
+    assert(shared.directory("/").exists(sharedDepMember + "/pyproject.toml"), "a and b did not share the client beside scopes that cannot")
+    assert(shared.directory("/a").exists("clients") == false, "a kept its client")
+    assert(shared.directory("/g").exists(clientDepMember + "/pyproject.toml"), "a scope that generates its libraries lost its client")
+    assertContains(shared.file("/g/pyproject.toml").contents, "dagger-clients-client-dep = { workspace = true }", "a scope that generates its libraries does not import its own client")
+    assert(shared.directory("/m").exists(clientDepMember + "/pyproject.toml"), "a module on a runtime of its own lost its client")
+    assertContains(shared.file("/m/dagger-module.toml").contents, "source = \"github.com/someone/python-runtime@v1\"", "a module on a runtime of its own lost its runtime")
+    assertContains(shared.file("/m/pyproject.toml").contents, "dagger-clients-client-dep = { workspace = true }", "a module on a runtime of its own does not import its own client")
+    null
+  }
+
+  """
+  The released CLI shares a client between a module and a plain project:
+  each adds it with `dagger module client add`, and `dagger generate` moves
+  the module's own copy to the shared root. The module calls its client with
+  `dagger call`, the project's code imports it, neither was edited when the
+  client moved, and a second generation changes nothing. The shared client is
+  no scope, so no client is added from it.
+  """
+  pub sharedClientsCliCheck(ws: Workspace!): Void @check {
+    let caller = ".dagger/modules/shared-caller"
+    let project = ".dagger/modules/shared-project"
+    let target = "../e2e/fixtures/clients/dep"
+    let callerSource =
+      "from dagger import function, object_type\n" +
+      "from dagger_clients.client_dep import client_dep\n\n\n" +
+      "@object_type\n" +
+      "class SharedCaller:\n" +
+      "    @function\n" +
+      "    async def greeting(self) -> str:\n" +
+      "        return await client_dep().greeting()\n"
+    # The libraries are published, so that both scopes can import a client
+    # from outside them.
+    let config = ws.file("/.dagger/modules/engine-e2e/workspace.toml").contents.replace("settings.generateLibraries = true\n", "")
+    let tree = playgroundTree(ws)
+      .withNewFile("dagger.toml", config)
+      .withNewFile(project + "/pyproject.toml", sharedProject("shared-project"))
+      .withNewFile(project + "/main.py", "from dagger_clients.client_dep import client_dep\n\nprint(client_dep.__module__)\n")
+    let initialized = cli(playgroundOf(tree), ["module", "init", "python", "--auto-apply", "--name", "shared-caller", "--path", caller])
+      .withNewFile(caller + "/src/shared_caller/__init__.py", callerSource)
+    let withModuleClient = cli(initialized.withWorkdir(playgroundRoot + "/" + caller), ["module", "client", "add", target, "--sdk", "python", "--auto-apply"])
+    assert(withModuleClient.directory(playgroundRoot + "/" + caller).exists(clientDepMember + "/pyproject.toml"), "a client one module declares was not generated into it")
+    let withProjectClient = cli(withModuleClient.withWorkdir(playgroundRoot + "/" + project), ["module", "client", "add", target, "--sdk", "python", "--auto-apply"])
+      .withWorkdir(playgroundRoot)
+    let generated = cli(withProjectClient, ["generate", "-y"])
+    let root = generated.directory(playgroundRoot)
+    assert(root.exists(sharedDepMember + "/pyproject.toml"), "dagger generate did not share the client")
+    assert(root.exists(caller + "/clients") == false, "the module kept its own client")
+    assert(root.exists(project + "/clients") == false, "the project kept its own client")
+    assertContains(root.file(caller + "/pyproject.toml").contents, sharedDepSource + "../../clients/python/client-dep\", editable = true }", "the module does not import the shared client")
+    assertContains(root.file(caller + "/sdk/entrypoint/main.dang").contents, "clients/python/client-dep", "the module's entrypoint does not load the shared client")
+
+    let called = cli(generated, ["-m", caller, "call", "greeting"]).stdout
+    assertContains(called, "hello from the client dependency", "the module did not call its shared client: " + called)
+    let imported = sdkBase("3.14")
+      .withDirectory("/w", root.filter(include: [project + "/**", sharedRoot + "/**"]))
+      .withWorkdir("/w/" + project)
+      .withExec(["uv", "sync"])
+      .withExec([".venv/bin/python", "main.py"])
+      .stdout
+    assertContains(imported, "dagger_clients.client_dep", "the project did not import its shared client: " + imported)
+    assertGeneratesNothing(generated, "", "generating a shared client again")
+
+    let fromShared = generated
+      .withWorkdir(playgroundRoot + "/" + sharedDepMember)
+      .withExec(["dagger", "module", "client", "add", "../../../modules/e2e/fixtures/clients/dep", "--sdk", "python", "--auto-apply"], experimentalPrivilegedNesting: true, expect: ReturnType.FAILURE)
+    assertContains(fromShared.stderr, "client generation is not available from workspace cwd", "adding a client from the shared client failed otherwise: " + fromShared.stderr)
+    assert(
+      fromShared.file(playgroundRoot + "/dagger.toml").contents == generated.file(playgroundRoot + "/dagger.toml").contents,
+      "a client was added from the shared client's directory",
+    )
+    null
+  }
 }
 
 """
 The dependency's constructor, which a member of E2e shadows.
 """
-let newPythonSdk(template: String!, pythonVersion: String!, useUv: Boolean!, baseImage: String!, legacyRuntime: Boolean!, targetVersion: String!, generateLibraries: Boolean!): PythonSDK! {
-  pythonSdk(template: template, pythonVersion: pythonVersion, useUv: useUv, baseImage: baseImage, legacyRuntime: legacyRuntime, targetVersion: targetVersion, generateLibraries: generateLibraries)
+let newPythonSdk(template: String!, pythonVersion: String!, useUv: Boolean!, baseImage: String!, legacyRuntime: Boolean!, targetVersion: String!, generateLibraries: Boolean!, sharedClientsPath: String!): PythonSDK! {
+  pythonSdk(template: template, pythonVersion: pythonVersion, useUv: useUv, baseImage: baseImage, legacyRuntime: legacyRuntime, targetVersion: targetVersion, generateLibraries: generateLibraries, sharedClientsPath: sharedClientsPath)
 }

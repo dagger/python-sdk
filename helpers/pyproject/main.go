@@ -29,6 +29,10 @@ func main() {
 // the module's build reads outside the module directory, each relative to the
 // module directory ("pattern") and to the workspace root ("rooted").
 //
+// referrers takes the same directory and a path in it, and prints the
+// directories of the projects that name that path by a path source or as a
+// workspace member, one a line.
+//
 // get-generated prints nothing for a file that does not parse: such a file is
 // no member of the SDK's, which is all its callers ask.
 //
@@ -60,6 +64,18 @@ func run(args []string) error {
 			return err
 		}
 		fmt.Print(string(out))
+		return nil
+	}
+	if cmd == "referrers" {
+		dir, err := value(args)
+		if err != nil {
+			return err
+		}
+		found, err := referrers(path, dir)
+		if err != nil {
+			return err
+		}
+		fmt.Print(strings.Join(found, "\n"))
 		return nil
 	}
 	if cmd == "python-refusal" {
@@ -119,6 +135,9 @@ func run(args []string) error {
 			fmt.Print(boolStr(v))
 		}
 		return nil
+	case "get-path-sources":
+		fmt.Print(pathSources(doc))
+		return nil
 	case "set-python-version":
 		v, err := value(args)
 		if err != nil {
@@ -152,14 +171,16 @@ func run(args []string) error {
 // leaves the file alone when nothing changes.
 //
 // usage: pyproject edit-scope <file> [--member M]... [--stale-member M]... [--source S]...
-// [--dependency D]... [--global-client true|false]
+// [--path-source S=PATH]... [--dependency D]... [--global-client true|false]
 func runEditScope(path string, data []byte, args []string) error {
 	flags := flag.NewFlagSet("edit-scope", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
 	var edit scopeEdit
+	var pathSources []string
 	flags.Var((*repeated)(&edit.Members), "member", "a workspace member the SDK generates")
 	flags.Var((*repeated)(&edit.Stale), "stale-member", "a workspace member the SDK generated before and removes now")
 	flags.Var((*repeated)(&edit.Sources), "source", "a distribution that resolves to a workspace member")
+	flags.Var((*repeated)(&pathSources), "path-source", "a distribution that resolves to the directory after =, relative to the scope, as an editable path source")
 	flags.Var((*repeated)(&edit.Dependencies), "dependency", "a generated distribution the project depends on")
 	globalClient := flags.String("global-client", "", "write (true) or clear (false) the global client flag")
 	if err := flags.Parse(args); err != nil {
@@ -167,6 +188,13 @@ func runEditScope(path string, data []byte, args []string) error {
 	}
 	if flags.NArg() > 0 {
 		return fmt.Errorf("edit-scope: unexpected argument: %s", flags.Arg(0))
+	}
+	for _, p := range pathSources {
+		name, dir, ok := strings.Cut(p, "=")
+		if !ok || name == "" || dir == "" {
+			return fmt.Errorf("edit-scope: --path-source takes NAME=PATH, not %q", p)
+		}
+		edit.PathSources = append(edit.PathSources, pathSource{Name: name, Path: dir})
 	}
 	switch *globalClient {
 	case "":

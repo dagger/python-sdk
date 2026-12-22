@@ -518,13 +518,77 @@ and a `targetVersion` the module's scope records wins over `--target-version`.
 
 Module dependencies are replaced by generated module clients
 (`dagger module client add`). A client is declared on its scope in
-`dagger.toml` and generated as a member of the scope under `clients/<name>/`;
+`dagger.toml`, a module's or a Python project's with a `pyproject.toml` of its
+own, and generated as a member of the scope under `clients/<name>/`;
 `dagger-module.toml` lists no clients, and the member of a removed client is
 deleted.
 A client declared by a path within the workspace remains bound by that path
 when the workspace is opened from Git.
-Standalone clients, in a scope without a module, are not generated yet; adding
-one to a Python scope is refused and the workspace is left unchanged.
+
+### Shared clients
+
+A target that two or more scopes declare gets one client, outside them all,
+which each of them imports: `dagger generate` writes it once, at
+`.dagger/clients/python/<name>/`, `python` being the SDK's name in
+`dagger.toml`, and takes the copy out of each scope's `clients/`. Each scope's
+`pyproject.toml` depends on the client as before, and takes it from there:
+
+```toml
+[project]
+dependencies = ["dagger-io==1.0.0", "dagger-clients-core==1.0.0", "dagger-clients-linter"]
+
+[tool.uv.sources]
+dagger-clients-linter = { path = "../.dagger/clients/python/linter", editable = true }
+```
+
+The code is the same either way, `from dagger_clients.linter import linter`,
+and so are the client's files: the shared client is the client each scope had.
+A target that only one scope declares stays in that scope. A `pyproject.toml`
+without a `[project]` table, the root of a virtual workspace, requires the
+shared client in `[dependency-groups] dev`, beside the pins, since it is no
+member of the workspace.
+
+- The same target is the same local module path, or the same Git ref, as
+  `dagger.toml` records it: two scopes that record `github.com/org/mod` share
+  its client, which binds the version the ref resolved to and follows it when
+  `dagger module client update` or `dagger lock update` moves it, while a
+  scope that records a version, `github.com/org/mod@main` or even the one the
+  other record resolves to, has a client of its own.
+- A shared client stays shared while a scope still declares its target, even a
+  single one. The generation of the last scope that drops it deletes it.
+- A scope shares a client only when it can import one from outside it: it
+  depends on the published libraries (see "Published libraries"), and a module
+  among them runs on the entrypoint generated into it, which loads the shared
+  client as any library outside the module (see "Files outside the module"),
+  so the Git repository above the module must hold the shared directory, and
+  builds with uv from its `pyproject.toml`, not with pip
+  (`use-uv = false`), nor from a `requirements.lock` without a `uv.lock`. Any
+  other scope keeps its own copy, and does not count toward the two.
+- `dagger generate` moves a client from a scope to the shared directory, and
+  back into a scope that can no longer import it, and a second
+  `dagger generate` changes nothing.
+  `dagger module client add` and `rm` generate only their own scope, so the
+  other scopes follow at the next `dagger generate` from the workspace root.
+
+The setting `sharedClientsPath`, under `[modules.python-sdk.settings]` in
+`dagger.toml`, puts the shared clients in another directory, from the
+workspace root. The next `dagger generate` from the workspace root moves them
+there in one run: each scope it generates deletes the clients where the
+setting put them before, so a scope that a generation from a subdirectory
+leaves out imports a deleted client until it is generated too. The setting
+applies to the whole workspace: generation refuses a path that is absolute or
+leaves the workspace, and a scope whose settings put the clients it shares
+elsewhere than the scopes it shares them with.
+
+Generation also refuses, before it writes anything, a directory at the shared
+path that is no generated client, scopes that would generate one shared client
+for different releases (`targetVersion`), and two targets of one name that
+would land in one directory. A project that `dagger generate` no longer
+generates, such as a scope whose last client was removed by hand from
+`dagger.toml`, keeps the shared client it still imports. The shared directory
+holds no scope, so no client is added from it, unless a scope recorded at the
+workspace root holds it: `dagger module client add` then adds the client to
+that scope, as from any directory inside it.
 
 ## Released libraries
 
