@@ -3673,6 +3673,7 @@ type E2e {
     let tree = sharedTree(ws, sharedHead() + sharedScope("a"))
     let local = sharedRun(publishedSdk, tree.asWorkspace, "a", sharedDep(tree))
     let shared = sharedPair(ws, publishedSdk)
+    assert(shared.directory("/").exists(sharedDepMember + "/pyproject.toml"), "two scopes that declare one target did not share its client")
     let member = shared.directory("/" + sharedDepMember)
     assertContainsAll(member.file("pyproject.toml").contents, ["name = \"dagger-clients-client-dep\"", "generated = \"client\""] + publishedPins)
     assertContains(member.file("ruff.toml").contents, ruffSkip, "ruff does not skip the shared client")
@@ -3827,12 +3828,13 @@ type E2e {
     let collided = sharedRun(publishedSdk, twins.asWorkspace, "a", dep).cwd rescue { err: Error! => err.message }
     assertContains(collided, "the clients /dep of a, b and /other/dep of g, nested/d would both be shared as \"client-dep\" in " + sharedDepMember, "two targets of one name were not refused: " + collided)
 
-    # Once one of them is shared, the other is refused at the member it would replace.
+    # Once one of them is shared, the other is refused at the member it would
+    # replace, while a scope still declares the target it holds, even one.
     let held = folded(tree.asWorkspace, [sharedRun(publishedSdk, tree.asWorkspace, "a", dep), sharedRun(publishedSdk, tree.asWorkspace, "b", dep)])
       .withDirectory("/other/dep", ws.directory("/" + clientDepPath))
-      .withNewFile("/dagger.toml", sharedHead() + sharedScope("a") + sharedScope("b") + sharedScope("g", targets: ["./other/dep"]) + sharedScope("nested/d", targets: ["./other/dep"]))
+      .withNewFile("/dagger.toml", sharedHead() + sharedScope("a") + sharedScope("g", targets: ["./other/dep"]) + sharedScope("nested/d", targets: ["./other/dep"]))
     let replacing = sharedRun(publishedSdk, held, "g", [held.directory("/").asModuleSource(sourceRootPath: "other/dep")]).cwd rescue { err: Error! => err.message }
-    assertContains(replacing, "the clients /other/dep of g, nested/d and /dep of a, b would both be shared as \"client-dep\"", "a target that would replace a shared client of another was not refused: " + replacing)
+    assertContains(replacing, "the clients /other/dep of g, nested/d and /dep of a would both be shared as \"client-dep\"", "a target that would replace a shared client of another was not refused: " + replacing)
     null
   }
 
