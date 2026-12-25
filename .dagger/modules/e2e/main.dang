@@ -2958,7 +2958,7 @@ type E2e {
   directly refuses what the written manifest cannot carry, a [clients]
   table, disableDefaultFunctionCaching or a [codegen] table, as the scope
   path does, rather than dropping it. Running the moved module and generating
-  it both need v1.0.0-beta.26 or later.
+  it both need v1.0.0 or later.
   """
   pub remoteEntrypointReplacedCheck(ws: Workspace!): Void @check {
     let manifestPath = "/" + tomlGenerateModulePath + "/dagger-module.toml"
