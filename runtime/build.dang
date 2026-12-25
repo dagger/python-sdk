@@ -78,6 +78,10 @@ type PythonModuleBuild {
 
     let compiled = base(baseImageFor(cfg), uvImageFor(cfg), cfg)
       .withEnvVariable("UV_COMPILE_BYTECODE", "1")
+      # By default uv allows 60s for each bytecode compile worker to start and
+      # for each file to compile, and fails the install if any one takes
+      # longer. Allow more time for slow worker startup or compilation.
+      .withEnvVariable("UV_COMPILE_BYTECODE_TIMEOUT", "600")
       # Bytecode keyed on its source's hash rather than the time uv copied
       # the source, so the same inputs build the same layer, byte for byte.
       # Unchecked: the bytecode and its source only change together, in a
@@ -304,8 +308,8 @@ type PythonModuleBuild {
       .filter(include: include, exclude: exclude)
       .glob("**")
       .reject { path => path.hasSuffix("/") }
-    files.map { path => parentDir(path) }.uniq.reduce(directory) { tree, parent =>
-      tree.withFiles(parent, files.filter { path => parentDir(path) == parent }.map { path => dir.file(path) })
+    files.groupBy { path => parentDir(path) }.reduce(directory) { tree, parent, paths =>
+      tree.withFiles(parent, paths.map { path => dir.file(path) })
     }
   }
 
@@ -431,7 +435,7 @@ type PythonModuleBuild {
 
   let parentDir(path: String!): String! {
     # Path(path).parent is about five times slower, and filesOf asks once per
-    # file and directory.
+    # file.
     let parts = path.split("/")
     if (parts.length == 1) { "." } else { parts.takeFirst(parts.length - 1).join("/") }
   }
