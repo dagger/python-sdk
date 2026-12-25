@@ -50,25 +50,27 @@ There are three answers, and a new module gets the first:
 | `[entrypoint] source = <a path in the module>` | a Dang entrypoint of the user's own, kept as written |
 | `[runtime] source = <a ref or path>` | a module runtime, which builds and runs the module itself |
 
-This SDK needs an engine `v1.0.0-beta.26` or later. It reads a scope's
-settings through `WorkspaceSDK.scopeSetting`, which
-[dagger/dagger#15084](https://github.com/dagger/dagger/pull/15084) adds in that
-release. It also needs the first release that names identifiers by its naming
-rules and answers for them: generation asks it how to spell the Python names of
-the schema's identifiers, and a module asks it what it named the module's own
-declarations. An entrypoint manifest keeps no `engineVersion` (see "The Dagger
-version of a generated entrypoint"). The final config and manifest are staged
-before naming or main-object selection, so those answers describe the module
-generation actually writes.
+This SDK needs an engine `v1.0.0` or later. The container build, which
+generation and every module run, groups files with Dang's `groupBy`, which the
+beta releases up to `v1.0.0-beta.32` lack. It also reads a scope's settings
+through `WorkspaceSDK.scopeSetting`
+([dagger/dagger#15084](https://github.com/dagger/dagger/pull/15084)), and needs
+an engine that names identifiers by its naming rules and answers for them:
+generation asks it how to spell the Python names of the schema's identifiers,
+and a module asks it what it named the module's own declarations. An entrypoint
+manifest keeps no `engineVersion` (see "The Dagger version of a generated
+entrypoint"). The final config and manifest are staged before naming or
+main-object selection, so those answers describe the module generation actually
+writes.
 
-The SDK's modules declare `engineVersion` v1.0.0-beta.26. Engines compare
-only the base version, so an engine from v1.0.0-beta.18 to v1.0.0-beta.25 does
-not refuse them for it: `dagger module init` and `dagger generate` fail while
-they load the SDK, before they write anything. To stay on such an engine, pin a
-release from before this floor, such as `v1.8.0`:
-`dagger module install github.com/dagger/python-sdk@v1.8.0`. To stay on an
-engine from v1.0.0-beta.14 to v1.0.0-beta.17, pin `v1.1.1`, the last release
-that runs there.
+The SDK declares `engineVersion` v1.0.0. Engines compare only the base version,
+so an engine from v1.0.0-beta.18 to v1.0.0-beta.32 does not refuse it for that:
+`dagger module init` and `dagger generate` fail while they load the SDK, before
+they write anything. To stay on an engine from v1.0.0-beta.26 to
+v1.0.0-beta.32, pin `v1.14.1`:
+`dagger module install github.com/dagger/python-sdk@v1.14.1`. To stay on one
+from v1.0.0-beta.18 to v1.0.0-beta.25, pin `v1.8.0`, and from v1.0.0-beta.14 to
+v1.0.0-beta.17, pin `v1.1.1`, the last release that runs there.
 
 An entrypoint served from elsewhere, such as the shared one this repository
 used to serve as `dagger.io/sdk/python/entrypoint@v1`, a pin of it or a fork,

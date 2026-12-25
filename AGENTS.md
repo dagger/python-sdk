@@ -2,10 +2,8 @@
 
 ## Run the checks locally
 
-The checks need an engine that serves `WorkspaceSDK.scopeSetting`,
-v1.0.0-beta.26 or later, and v1.0.0-beta.31 for the checks named
-`published-*`. The CLI runs on the engine it ships with; `--engine`
-or `DAGGER_ENGINE` selects another (`dagger help engine`):
+The checks need an engine v1.0.0 or later. The CLI runs on the engine it ships
+with; `--engine` or `DAGGER_ENGINE` selects another (`dagger help engine`):
 
 ```sh
 export DAGGER_ENGINE=container://<running-engine>
