@@ -2710,6 +2710,11 @@ type E2e {
       ".withEnvVariable(\"DAGGER_CLIENT_VERSION\", clientVersion)",
       "pub sources(workspace: Workspace!): Directory! {",
       "pub types: [TypeDef!]! {",
+      # The engine builds the module's container once and passes it to each
+      # call. An engine that doesn't leaves the call to build it.
+      "pub runtime: Container! {",
+      "    runtime: Container,\n",
+      "runtime ?? built.sync",
       "contextDir: directory.withDirectory(\".\", currentModule.contextDirectory",
     ])
     assertContainsAll(changes.layer.file(scope + "/sdk/entrypoint/dang.toml").contents, ["dang = \"2.1\"", "[imports.Dagger]", "dagger = \"" + pythonSdk.targetVersionOf("") + "\""])
