@@ -656,7 +656,7 @@ type Scope {
   failure would outlive the publication that fixes it.
   """
   let publishedLibraries: Directory! {
-    codegenBase
+    withIndexes(codegenBase)
       .withExec(["uv", "pip", "install", "--no-deps", "--target", "/published", pin(sdkDistribution), pin(coreDistribution)])
       .directory("/published")
       .sync rescue {
@@ -860,14 +860,30 @@ type Scope {
   let toolPath: String! = "/work/pyproject.toml"
 
   """
-  The code generator's environment, synced once per SDK version and shared by
-  every scope that generates. The generator reaches the session it runs in,
+  The code generator's environment, installed once per SDK version and set of
+  indexes, and shared by every scope that generates with them. It holds the
+  versions uv.lock names, checked against its hashes, but not from the URLs it
+  names, which are PyPI's: `uv sync --frozen` downloads from those whatever
+  index is configured. The generator reaches the session it runs in,
   as every exec can, because the engine spells the Python names of the
   schema's identifiers (formatIdentifiers, see
   sdk/codegen/src/codegen/naming.py).
   """
   let codegenEnv: Container! {
-    codegenBase.withExec(["uv", "sync", "--frozen", "--no-dev", "--package", "codegen"])
+    withIndexes(codegenBase)
+      .withExec(["uv", "venv"])
+      .withExec(["uv", "export", "--quiet", "--frozen", "--no-dev", "--package", "codegen", "--no-emit-workspace", "--output-file", "/codegen-requirements.txt"])
+      .withExec(["uv", "pip", "sync", "--require-hashes", "/codegen-requirements.txt"])
+      .withEnvVariable("PYTHONPATH", "/sdk/codegen/src")
+  }
+
+  """
+  ctr with the scope's own package indexes, so that what generation installs
+  comes from where the scope's dependencies do: PyPI may be out of reach.
+  """
+  let withIndexes(ctr: Container!): Container! {
+    let config = PyprojectHelper().indexes(ws.directory(root, include: [scopeFileName, "uv.toml"], gitignore: true))
+    if (config == "") { ctr } else { ctr.withNewFile("/etc/uv/uv.toml", config) }
   }
 
   let codegenBase: Container! {
@@ -877,6 +893,9 @@ type Scope {
       .withMountedCache("/root/.cache/uv", cacheVolume("python-sdk-uv"))
       .withEnvVariable("UV_LINK_MODE", "copy")
       .withEnvVariable("UV_COMPILE_BYTECODE", "1")
+      # The engine adds its custom certificate authorities to the system's,
+      # which uv doesn't read by default on Linux.
+      .withEnvVariable("UV_SYSTEM_CERTS", "true")
       .withDirectory("/sdk", codegenSource)
       .withWorkdir("/sdk")
   }
@@ -1009,6 +1028,13 @@ type PyprojectHelper {
   pub globalClientSetting(pyproject: File!): Boolean {
     let value = tool.withFile(path, pyproject).withExec(["pyproject", "get-global-client", path]).stdout
     if (value == "true") { true } else if (value == "false") { false } else { null }
+  }
+
+  """
+  A uv.toml of the package indexes a scope directory configures, or empty.
+  """
+  pub indexes(scope: Directory!): String! {
+    tool.withDirectory("/scope", scope).withExec(["pyproject", "get-indexes", "/scope"]).stdout
   }
 
   """

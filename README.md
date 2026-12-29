@@ -417,6 +417,27 @@ Not loaded in this version:
 A local module needs a Git repository above it to load a library outside it.
 Run `dagger generate` again after a change to the path sources.
 
+## Package mirrors and private certificate authorities
+
+Generation and the module's build install Python packages from the indexes that
+uv reads in the scope: `[[tool.uv.index]]` in `pyproject.toml`, or `[[index]]`
+in a `uv.toml` beside it. Name a mirror as the default index and neither
+reaches PyPI:
+
+```toml
+[[tool.uv.index]]
+url = "https://pypi.example.com/simple"
+default = true
+```
+
+The mirror must serve the files PyPI does: generation checks what it installs
+for itself against hashes. It must also be readable without credentials other
+than those in its URL. An index at a local path serves the module's build only.
+
+Both also trust the certificate authorities that the engine adds to its
+containers, those in the engine's `/usr/local/share/ca-certificates`, such as
+the one of a proxy that inspects TLS.
+
 ## Install
 
 From your workspace root:

@@ -20,7 +20,8 @@ func main() {
 // edit-scope and set-global-client edit the file in place and keep its
 // formatting: they touch a scope file that generation also owns.
 //
-// get-member-kinds takes a scope directory instead of a file, and
+// get-indexes takes a scope directory instead of a file and prints a uv.toml
+// of its indexes. get-member-kinds takes a scope directory too, and
 // python-refusal a module directory, and floor-refusal a scope directory,
 // followed by "module" for a module's.
 //
@@ -64,6 +65,14 @@ func run(args []string) error {
 	}
 	if cmd == "python-refusal" {
 		out, err := pythonRefusal(path)
+		if err != nil {
+			return err
+		}
+		fmt.Print(out)
+		return nil
+	}
+	if cmd == "get-indexes" {
+		out, err := indexConfig(path)
 		if err != nil {
 			return err
 		}
