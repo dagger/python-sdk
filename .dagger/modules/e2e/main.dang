@@ -3490,6 +3490,14 @@ type E2e {
     )
     assert(attempt.exitCode != 0, "generation passed without the scope's index")
     assertContains(attempt.stderr, index + "/graphql-core/", "generation did not ask the scope's index for the code generator's dependency:\n" + attempt.stderr)
+
+    # The published libraries, which a scope depends on by default, come from
+    # that index too: PyPI has them, so only the index can refuse them.
+    let published = ws
+      .withNewFile("/" + tomlGenerateModulePath + "/dagger-module.toml", dangEntrypointManifest("toml-generate-app", "./sdk/entrypoint"))
+      .withNewFile("/" + pyproject, scoped.file(pyproject).contents)
+    let refusal = publishedRefusal(published)
+    assertContains(refusal, "which cannot be installed", "generation did not ask the scope's index for the published libraries: " + refusal)
     null
   }
 

@@ -431,8 +431,11 @@ default = true
 ```
 
 The mirror must serve the files PyPI does: generation checks what it installs
-for itself against hashes. It must also be readable without credentials other
-than those in its URL. An index at a local path serves the module's build only.
+for itself against hashes. A default index must also be readable without
+credentials other than those in its URL. Generation has no others, not even
+those that a `base-image` holds, so it fails when the default index refuses it.
+It passes over any other index that refuses it, such as a private one beside
+PyPI. An index at a local path or a `file:` URL serves the module's build only.
 
 Both also trust the certificate authorities that the engine adds to its
 containers, those in the engine's `/usr/local/share/ca-certificates`, such as

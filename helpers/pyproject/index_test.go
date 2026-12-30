@@ -20,25 +20,25 @@ func TestIndexConfig(t *testing.T) {
 		}},
 		{name: "every index, with what names and orders them", files: map[string]string{
 			"pyproject.toml": "[[tool.uv.index]]\nname = \"corp\"\nurl = \"" + mirror + "\"\ndefault = true\n\n" +
-				"[[tool.uv.index]]\nurl = \"https://extra.example.com/simple\"\nexplicit = true\n",
+				"[[tool.uv.index]]\nurl = \"https://extra.example.com/simple\"\nexplicit = true\nauthenticate = \"always\"\nignore-error-codes = [500]\n",
 		}, want: map[string]any{"index": []any{
 			map[string]any{"name": "corp", "url": mirror, "default": true},
-			map[string]any{"url": "https://extra.example.com/simple", "explicit": true},
+			map[string]any{"url": "https://extra.example.com/simple", "explicit": true, "ignore-error-codes": []any{int64(500), int64(401), int64(403)}},
 		}}},
 		{name: "the settings before [[tool.uv.index]]", files: map[string]string{
 			"pyproject.toml": "[tool.uv]\nindex-url = \"" + mirror + "\"\nextra-index-url = [\"https://extra.example.com/simple\"]\nallow-insecure-host = [\"pypi.example.com\"]\n",
 		}, want: map[string]any{
+			"index":               []any{map[string]any{"url": "https://extra.example.com/simple", "ignore-error-codes": []any{int64(401), int64(403)}}},
 			"index-url":           mirror,
-			"extra-index-url":     []any{"https://extra.example.com/simple"},
 			"allow-insecure-host": []any{"pypi.example.com"},
 		}},
-		{name: "an index at a path of the scope", files: map[string]string{
-			"pyproject.toml": "[[tool.uv.index]]\nurl = \"./wheels\"\n",
+		{name: "indexes at a path", files: map[string]string{
+			"pyproject.toml": "[[tool.uv.index]]\nurl = \"./wheels\"\n\n[[tool.uv.index]]\nurl = \"file:///opt/wheels\"\nformat = \"flat\"\n",
 		}},
 		{name: "uv.toml over pyproject.toml", files: map[string]string{
 			"pyproject.toml": "[[tool.uv.index]]\nurl = \"https://ignored.example.com/simple\"\n",
-			"uv.toml":        "[[index]]\nurl = \"" + mirror + "\"\n",
-		}, want: map[string]any{"index": []any{map[string]any{"url": mirror}}}},
+			"uv.toml":        "[[index]]\nurl = \"" + mirror + "\"\ndefault = true\n",
+		}, want: map[string]any{"index": []any{map[string]any{"url": mirror, "default": true}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()

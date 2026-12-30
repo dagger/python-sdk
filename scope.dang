@@ -661,7 +661,7 @@ type Scope {
       .directory("/published")
       .sync rescue {
         err: Error! => raise path + " needs " + pin(sdkDistribution) + " and " + pin(coreDistribution) +
-          ", which cannot be installed from PyPI: " + err.message + ". To generate the libraries instead, " + generateRemedy
+          ", which cannot be installed: " + err.message + ". To generate the libraries instead, " + generateRemedy
       }
   }
 

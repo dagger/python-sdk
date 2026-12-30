@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -14,8 +15,8 @@ import (
 // scope that names no index. As uv does, it reads the scope's uv.toml when
 // there is one, and [tool.uv] of its pyproject.toml otherwise.
 //
-// An index at a path is left out: the path is relative to the scope, whose
-// files aren't where this configuration is read.
+// An index at a path or a file: URL is left out: its files aren't where this
+// configuration is read.
 func indexConfig(dir string) (string, error) {
 	settings, err := uvSettings(dir)
 	if err != nil {
@@ -23,27 +24,28 @@ func indexConfig(dir string) (string, error) {
 	}
 	out := map[string]any{}
 	entries, _ := settings["index"].([]any)
+	// extra-index-url can't say which errors to pass over, so its URLs become
+	// indexes, which can.
+	extras, _ := settings["extra-index-url"].([]any)
+	for _, url := range extras {
+		entries = append(entries, map[string]any{"url": url})
+	}
 	var indexes []any
 	for _, entry := range entries {
-		if index, ok := entry.(map[string]any); ok && isURL(index["url"]) {
-			indexes = append(indexes, index)
+		index, ok := entry.(map[string]any)
+		if !ok || !isURL(index["url"]) {
+			continue
 		}
+		if index["default"] != true {
+			passOverRefusal(index)
+		}
+		indexes = append(indexes, index)
 	}
 	if len(indexes) > 0 {
 		out["index"] = indexes
 	}
 	if isURL(settings["index-url"]) {
 		out["index-url"] = settings["index-url"]
-	}
-	extras, _ := settings["extra-index-url"].([]any)
-	var urls []any
-	for _, url := range extras {
-		if isURL(url) {
-			urls = append(urls, url)
-		}
-	}
-	if len(urls) > 0 {
-		out["extra-index-url"] = urls
 	}
 	if len(out) == 0 {
 		return "", nil
@@ -79,7 +81,23 @@ func uvSettings(dir string) (map[string]any, error) {
 	return nil, nil
 }
 
+// passOverRefusal has uv ask the next index when this one refuses it, instead
+// of stopping: generation has no credentials, and what it installs is on PyPI,
+// which is the last index unless the scope names another default.
+func passOverRefusal(index map[string]any) {
+	codes, _ := index["ignore-error-codes"].([]any)
+	for _, code := range []int64{401, 403} {
+		if !slices.Contains(codes, any(code)) {
+			codes = append(codes, code)
+		}
+	}
+	index["ignore-error-codes"] = codes
+	delete(index, "authenticate")
+}
+
+// isURL reports whether value is the URL of a remote index. A file: URL names
+// files that aren't where this configuration is read, as a path does.
 func isURL(value any) bool {
 	s, _ := value.(string)
-	return strings.Contains(s, "://")
+	return strings.Contains(s, "://") && !strings.HasPrefix(s, "file:")
 }
