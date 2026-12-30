@@ -175,6 +175,10 @@ type PythonModuleBuild {
       .withEnvVariable("DAGGER_UV_VERSION", imageTag(uvImage))
       .withEnvVariable("UV_SYSTEM_PYTHON", "1")
       .withEnvVariable("UV_LINK_MODE", "copy")
+      # The system's certificates, which hold the engine's custom authorities.
+      # uv 0.14 reads only the first; a module may pin a uv that reads only
+      # the second.
+      .withEnvVariable("UV_SYSTEM_CERTS", "true")
       .withEnvVariable("UV_NATIVE_TLS", "1")
       .withEnvVariable("UV_PROJECT_ENVIRONMENT", venvPath)
 

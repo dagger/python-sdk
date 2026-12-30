@@ -3469,6 +3469,39 @@ type E2e {
   }
 
   """
+  Generation installs the code generator from the package index the scope
+  configures, and not from PyPI, which a scope with an index of its own may
+  not reach: with an index that answers nothing, it fails to find there what
+  only the code generator depends on.
+  """
+  pub scopeIndexCheck(ws: Workspace!): Void @check {
+    let index = "https://index.invalid/simple"
+    let tree = playgroundTree(ws)
+    let pyproject = tomlGenerateModulePath + "/pyproject.toml"
+    let scoped = tree
+      .withNewFile("dagger.toml", tree.file("dagger.toml").contents +
+        "\n[sdks.python.scopes.\"" + tomlGenerateModulePath + "\"]\nis-module = true\nname = \"toml-generate-app\"\n")
+      .withNewFile(pyproject, tree.file(pyproject).contents +
+        "\n[[tool.uv.index]]\nname = \"corp\"\nurl = \"" + index + "\"\ndefault = true\n")
+    let attempt = playgroundOf(scoped).withExec(
+      ["dagger", "--progress=plain", "generate", "-y"],
+      experimentalPrivilegedNesting: true,
+      expect: ReturnType.ANY,
+    )
+    assert(attempt.exitCode != 0, "generation passed without the scope's index")
+    assertContains(attempt.stderr, index + "/graphql-core/", "generation did not ask the scope's index for the code generator's dependency:\n" + attempt.stderr)
+
+    # The published libraries, which a scope depends on by default, come from
+    # that index too: PyPI has them, so only the index can refuse them.
+    let published = ws
+      .withNewFile("/" + tomlGenerateModulePath + "/dagger-module.toml", dangEntrypointManifest("toml-generate-app", "./sdk/entrypoint"))
+      .withNewFile("/" + pyproject, scoped.file(pyproject).contents)
+    let refusal = publishedRefusal(published)
+    assertContains(refusal, "which cannot be installed", "generation did not ask the scope's index for the published libraries: " + refusal)
+    null
+  }
+
+  """
   The CLI reports an empty changeset in a log line, which plain progress
   prints. It prints a changeset it does not apply as a summary near the end
   of its output, so the tail is enough to tell what changed.
