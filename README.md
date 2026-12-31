@@ -494,6 +494,11 @@ describes. The three `pyproject.toml` flags are optional; by default the
 template's Python version is used, uv is enabled, and no base image override
 is written.
 
+A `--base-image` tag is resolved when the module's container is built. An
+engine that builds that container once for the module, which v1.0.0 doesn't,
+then keeps the image the tag named until the module changes or the engine's
+cache is pruned. To choose the image yourself, name it by digest.
+
 ## Configure an existing module
 
 Read the current configuration. Settings that are not explicitly written to

@@ -22,6 +22,7 @@ type Entrypoint implements ModuleEntrypoint {
     fnName: String!,
     fnArgs: JSON!,
     callDigest: String,
+    runtime: Container,
   ): JSON! {
     let request = JSON.encode({{
       receiverType: receiverType,
@@ -29,11 +30,10 @@ type Entrypoint implements ModuleEntrypoint {
       fnName: fnName,
       fnArgs: fnArgs,
     }})
-    let installed = runtime
+    let installed = runtime ?? built.sync
+    let result = installed
       .withEnvVariable("DAGGER_MODULE_CALL_DIGEST", callDigest ?? "")
       .withEnvVariable("DAGGER_CLIENT_VERSION", clientVersion)
-      .sync
-    let result = installed
       .withExec(["python", "-m", "dagger.mod", "call", "--output", "/dagger/result.json"], stdin: request, experimentalPrivilegedNesting: true)
       .file("/dagger/result.json")
       .contents rescue {
@@ -52,7 +52,11 @@ type Entrypoint implements ModuleEntrypoint {
     raise ((JSON.decode(lines.takeLast(1).join("").trimPrefix(marker)) :: String!) rescue err.message)
   }
 
-  let runtime: Container! {
+  pub runtime: Container! {
+    built
+  }
+
+  let built: Container! {
     PythonModuleBuild(
       contextDir: directory.withDirectory(".", currentModule.contextDirectory, exclude: ["**/.venv", "**/__pycache__"]),
       subPath: currentModule.sourceSubpath,

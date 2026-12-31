@@ -210,8 +210,14 @@ SOURCES_EXCLUDE = '["**/.git", "**/.venv", "**/__pycache__"]'
 # stderr. call() raises the error that the last marker line there reports
 # (report_function_error), and the exec's own error when there is none: the
 # exec failed before the function did. The exec still fails, so a failed call
-# is not cached. The build is synced first so that its failure stays out of
-# the rescue and keeps its values, such as the failed install's output.
+# is not cached.
+#
+# An engine that knows the runtime member builds it once for the module and
+# passes it to each call. So it holds what it read from outside the module, such
+# as the image a base-image tag named, until the module changes. An older engine
+# passes none, and the call builds it. That build is synced first so that its
+# failure stays out of the rescue and keeps its values, such as the failed
+# install's output.
 MAIN_TEMPLATE = """{header}
 # Needs Dagger v1.0.0 or later.
 type Entrypoint implements ModuleEntrypoint {{
@@ -233,6 +239,7 @@ type Entrypoint implements ModuleEntrypoint {{
     fnName: String!,
     fnArgs: JSON!,
     callDigest: String,
+    runtime: Container,
   ): JSON! {{
     let request = JSON.encode({{{{
       receiverType: receiverType,
@@ -240,11 +247,10 @@ type Entrypoint implements ModuleEntrypoint {{
       fnName: fnName,
       fnArgs: fnArgs,
     }}}})
-    let installed = runtime
+    let installed = runtime ?? built.sync
+    let result = installed
       .withEnvVariable("DAGGER_MODULE_CALL_DIGEST", callDigest ?? "")
       .withEnvVariable("DAGGER_CLIENT_VERSION", clientVersion)
-      .sync
-    let result = installed
       .withExec(["python", "-m", "dagger.mod", "call", "--output", "/dagger/result.json"], stdin: request, experimentalPrivilegedNesting: true)
       .file("/dagger/result.json")
       .contents rescue {{
@@ -263,7 +269,11 @@ type Entrypoint implements ModuleEntrypoint {{
     raise ((JSON.decode(lines.takeLast(1).join("").trimPrefix(marker)) :: String!) rescue err.message)
   }}
 
-  let runtime: Container! {{
+  pub runtime: Container! {{
+    built
+  }}
+
+  let built: Container! {{
     PythonModuleBuild(
       contextDir: directory.withDirectory(".", currentModule.contextDirectory, exclude: ["**/.venv", "**/__pycache__"]),
       subPath: currentModule.sourceSubpath,
