@@ -238,7 +238,8 @@ location would remove the copies; that comes later, if it comes.
 - A generated client needs no path from the user. The import is the whole of the
   integration.
 - A shared location is possible in principle, so that two scopes use one copy.
-  It is out of scope for this design.
+  It is out of scope for this design. It came later: see Q8 and the README,
+  "Shared clients".
 
 ### 5.2 What a member is [confident]
 
@@ -931,7 +932,7 @@ a name, every client regenerates rather than keeping the old name.
 | Q5. The global client | Flag `[tool.dagger] global-client = true`. Contributed fields are added to the core class at run time. A `DeprecationWarning` in phase 2; removal in a later release. It sits with the SDK files (section 9). |
 | Q6. Module support and core | Rewrite the module support protocol on the raw query builder. |
 | Q7. How a local client loads its module | Through an engine field that resolves a path in the caller's own context: `serveModule` (section 13). No `[[dependencies]]`. |
-| Q8. Clients outside the scope | [closed] A client is generated inside the scope that uses it, so the case does not exist. Sharing between scopes may come later. |
+| Q8. Clients outside the scope | A client is generated inside the scope that uses it. Later: a target two or more scopes declare gets one shared client outside them, at `.dagger/clients/<SDK name>/<name>` or the `sharedClientsPath` setting, which each scope imports by an editable path source; it stays shared while a scope still declares the target. Only scopes on the published libraries, and modules on the generated entrypoint built with uv, share; any other keeps its own copy. See the README, "Shared clients". |
 | Q9. Who writes `[project] dependencies` | The SDK. A client declared on a scope is a client that scope uses, so generation writes the dependency, and removes it with the client. The user's code then works right after `dagger generate`. |
 | Q10. Removing a client | `generateScope` deletes the member, its source and its `members` entry, then relocks. |
 | Q11. Version check strictness | Client/core mismatch: import error, and a warning while the SDK registers types. Engine/core mismatch: warning in phase 1. |
